@@ -3,7 +3,7 @@
 **Document ID:** TDS-TP-001  
 **Phase:** Phase 3 — Technical Design & Repository Preparation  
 **Authoritative BRD:** [BUSINESS_REQUIREMENTS.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/BUSINESS_REQUIREMENTS.md) (Version 1.2 — *Draft — Pending Stakeholder Sign-Off*)  
-**Frozen Architecture Baseline:** `docs/architecture/` (*Approved Baseline for Implementation Planning — Pending External Stakeholder Approval*)  
+**Frozen Architecture Baseline:** `docs/architecture/` (*Approved, Frozen Implementation Baseline*)  
 **Date:** 2026-12-28  
 **Status:** Ready for Implementation Gate Review *(Design specification only — zero application code or migrations generated)*
 
@@ -11,7 +11,7 @@
 
 ## 1. Purpose & Design Scope
 
-This specification translates the frozen six-document architecture baseline into concrete, unambiguous module contracts, relational `CHECK` invariants, deterministic algorithms, and frontend state rules so Phase 4 implementation proceeds cleanly with zero requirement drift.
+This specification translates the frozen six-document architecture baseline into concrete, unambiguous module contracts, canonical domain enums, deterministic algorithms, and frontend state rules so Phase 4 implementation proceeds cleanly with zero requirement drift. Dedicated companion specifications cover the complete PostgreSQL 16 schema and Alembic sequencing ([DATABASE_DESIGN.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/design/DATABASE_DESIGN.md)), endpoint-by-endpoint REST contracts ([API_IMPLEMENTATION_SPEC.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/design/API_IMPLEMENTATION_SPEC.md)), and verification/exit-gate protocols ([TEST_STRATEGY.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/design/TEST_STRATEGY.md)).
 
 - **Protected Tier 1 Core Spine (`Must`, Days 1–10):** Demo Request Execution → Metadata-Only Usage Capture → Exact 8-Decimal Estimated Costing → 5-Dimension Attribution → FinOps Dashboard → 2 Core Optimization Rules & 6-Element Recommendations → 4-Tier Side-by-Side Evaluation.
 - **Separated Tier 2 Optional Capabilities (`Should`, Days 11–13, Post-M1):** Scoped Budgets, Soft Alerts (`BKPI-03`), Single-Node Demo Mode Pre-Request Circuit Breaker (`DEMO-05`), Provenance-Stamped Exports, Recommendation Lifecycle Dispositions, Immutable Evaluation Lock.

@@ -3,7 +3,7 @@
 **Document ID:** TDS-TP-005  
 **Phase:** Phase 3 — Technical Design & Repository Preparation  
 **Authoritative BRD:** [BUSINESS_REQUIREMENTS.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/BUSINESS_REQUIREMENTS.md) (Version 1.2 — *Draft — Pending Stakeholder Sign-Off*)  
-**Frozen Architecture Baseline:** `docs/architecture/` (*Approved Baseline for Implementation Planning*)  
+**Frozen Architecture Baseline:** `docs/architecture/` (*Approved, Frozen Implementation Baseline*)  
 **Date:** 2026-12-28  
 **Status:** Ready for Implementation Gate Review
 
@@ -11,7 +11,7 @@
 
 ## 1. Purpose & Phase Notice
 
-This guide documents the local workstation setup, database startup, environment configuration, testing commands, and `NFR-001` benchmark workflow for TokenPilot Phase 1 PoC development.
+This guide documents the local workstation setup, database startup, environment configuration, testing commands, and `NFR-001` benchmark workflow for TokenPilot Phase 1 PoC development. For the full test pyramid, financial/provenance invariant matrices, and Milestone M1 exit criteria, see [TEST_STRATEGY.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/design/TEST_STRATEGY.md).
 
 > **Phase 3 Preparation Note:** Repository configuration templates (`.env.example`, `docker-compose.yml`, `.gitignore`, `README.md`) are prepared now. Commands referencing `backend/` and `frontend/` code, Alembic migrations, and test suites become executable once Phase 4 application development is explicitly approved and implemented.
 

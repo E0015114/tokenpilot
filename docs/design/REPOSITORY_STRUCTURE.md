@@ -3,7 +3,7 @@
 **Document ID:** TDS-TP-002  
 **Phase:** Phase 3 — Technical Design & Repository Preparation  
 **Authoritative BRD:** [BUSINESS_REQUIREMENTS.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/BUSINESS_REQUIREMENTS.md) (Version 1.2 — *Draft — Pending Stakeholder Sign-Off*)  
-**Frozen Architecture Baseline:** `docs/architecture/` (*Approved Baseline for Implementation Planning*)  
+**Frozen Architecture Baseline:** `docs/architecture/` (*Approved, Frozen Implementation Baseline*)  
 **Date:** 2026-12-28  
 **Status:** Ready for Implementation Gate Review
 
@@ -32,6 +32,9 @@ tokenpilot/
 │   │   └── IMPLEMENTATION_PLAN.md
 │   └── design/                           # [Phase 3] Technical Design & Delivery Prep
 │       ├── TECHNICAL_DESIGN_SPEC.md
+│       ├── DATABASE_DESIGN.md
+│       ├── API_IMPLEMENTATION_SPEC.md
+│       ├── TEST_STRATEGY.md
 │       ├── REPOSITORY_STRUCTURE.md
 │       ├── TRACEABILITY_MATRIX.md
 │       ├── IMPLEMENTATION_BACKLOG.md

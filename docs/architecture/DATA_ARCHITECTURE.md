@@ -4,7 +4,7 @@
 **Baseline BRD:** [BUSINESS_REQUIREMENTS.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/BUSINESS_REQUIREMENTS.md) (Version 1.2)  
 **Date:** 2026-12-28  
 **Database Engine:** PostgreSQL 16 (`NUMERIC(18, 8)` exact base-10 arithmetic, per `ADR-003`)  
-**Status:** Draft — Pending Architecture Approval *(Logical Data Model only — no DDL migrations created in Phase 2)*
+**Status:** Approved, Frozen Implementation Baseline *(Explicitly approved for implementation planning — Logical Data Model only; no DDL migrations created in Phase 2)*
 
 ---
 

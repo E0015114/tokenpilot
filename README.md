@@ -23,23 +23,26 @@ Demo Request Execution → Metadata-Only Usage Capture → Exact 8-Decimal Estim
 
 ## Documentation Index
 
-### Phase 1 — Business Requirements *(Frozen Baseline)*
+### Phase 1 — Business Requirements *(Draft — Pending Stakeholder Sign-Off)*
 - [`docs/BUSINESS_REQUIREMENTS.md`](docs/BUSINESS_REQUIREMENTS.md) — BRD Version 1.2 *(Draft — Pending Stakeholder Sign-Off)*
 
-### Phase 2 — Architecture Baseline *(Frozen Approved Baseline for Implementation Planning)*
+### Phase 2 — Architecture Baseline *(Approved, Frozen Implementation Baseline)*
 - [`docs/architecture/ARCHITECTURE_OVERVIEW.md`](docs/architecture/ARCHITECTURE_OVERVIEW.md) — System context, Tier 1/Tier 2 modular monolith diagram, security/privacy boundaries, and Requirements-to-Architecture Traceability Matrix.
 - [`docs/architecture/COMPONENT_DESIGN.md`](docs/architecture/COMPONENT_DESIGN.md) — Responsibilities, interfaces, and dependencies for all 11 modules.
 - [`docs/architecture/DATA_ARCHITECTURE.md`](docs/architecture/DATA_ARCHITECTURE.md) — Logical data model, Mermaid ER diagram, INSERT-only pricing, `CHECK` invariants, and orthogonal 3-discriminator evaluation provenance.
 - [`docs/architecture/API_DESIGN.md`](docs/architecture/API_DESIGN.md) — Versioned `/api/v1` REST contracts, RFC 7807 errors, conditional Tier 2 guardrails, and JSON examples.
 - [`docs/architecture/TECHNOLOGY_DECISIONS.md`](docs/architecture/TECHNOLOGY_DECISIONS.md) — Technology comparisons and ADRs (`ADR-001`–`ADR-007`).
-- [`docs/architecture/IMPLEMENTATION_PLAN.md`](docs/architecture/IMPLEMENTATION_PLAN.md) — 15-working-day single-engineer roadmap protecting Tier 1 Exit Gate (M1) and isolating optional Tier 2.
+- [`docs/architecture/IMPLEMENTATION_PLAN.md`](docs/architecture/IMPLEMENTATION_PLAN.md) — Target ~3-week (15-working-day) single-engineer roadmap protecting Tier 1 Exit Gate (M1) and isolating optional Tier 2.
 
 ### Phase 3 — Technical Design & Delivery Preparation
 - [`docs/design/TECHNICAL_DESIGN_SPEC.md`](docs/design/TECHNICAL_DESIGN_SPEC.md) — Canonical enums, relational `CHECK` invariants, deterministic formulas, and frontend disclosure rules.
+- [`docs/design/DATABASE_DESIGN.md`](docs/design/DATABASE_DESIGN.md) — Complete PostgreSQL 16 table definitions, constraints, keys/indexes, provenance inheritance, INSERT-only pricing lookup, and Alembic migration sequencing.
+- [`docs/design/API_IMPLEMENTATION_SPEC.md`](docs/design/API_IMPLEMENTATION_SPEC.md) — Endpoint-by-endpoint FastAPI/Pydantic contract, provenance rules, validation/error codes, pagination/sorting, service/repository mapping, and API acceptance tests.
+- [`docs/design/TEST_STRATEGY.md`](docs/design/TEST_STRATEGY.md) — Unit/integration/API/frontend/E2E strategy, financial & provenance invariants, privacy checks, Demo Mode reproducibility, `NFR-001` benchmark protocol, and Tier 1 exit criteria.
 - [`docs/design/REPOSITORY_STRUCTURE.md`](docs/design/REPOSITORY_STRUCTURE.md) — Target directory blueprint, layering rules, env contract, and coding/Git conventions.
 - [`docs/design/TRACEABILITY_MATRIX.md`](docs/design/TRACEABILITY_MATRIX.md) — End-to-end BRD-to-Implementation traceability (`FR-001`–`FR-032`, `NFR-001`–`NFR-012`, KPIs, User Stories, Demo Scenarios).
-- [`docs/design/IMPLEMENTATION_BACKLOG.md`](docs/design/IMPLEMENTATION_BACKLOG.md) — Prioritised engineering backlog (`TP-001`–`TP-035` + deferred `TP-D01`–`TP-D05`).
-- [`docs/design/LOCAL_DEV_AND_TESTING_GUIDE.md`](docs/design/LOCAL_DEV_AND_TESTING_GUIDE.md) — Local environment setup, PostgreSQL 16 container startup, test suites, and `NFR-001` benchmark protocol.
+- [`docs/design/IMPLEMENTATION_BACKLOG.md`](docs/design/IMPLEMENTATION_BACKLOG.md) — Prioritised engineering backlog (`TP-001`–`TP-035` + deferred `TP-D01`–`TP-D05`), target schedule validation, simplifications, and Tier 2 contingency drop order.
+- [`docs/design/LOCAL_DEV_AND_TESTING_GUIDE.md`](docs/design/LOCAL_DEV_AND_TESTING_GUIDE.md) — Local environment setup, PostgreSQL 16 container startup, test suites, and `NFR-001` benchmark commands.
 
 ---
 

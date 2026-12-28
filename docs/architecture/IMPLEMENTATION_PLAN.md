@@ -4,7 +4,7 @@
 **Baseline BRD:** [BUSINESS_REQUIREMENTS.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/BUSINESS_REQUIREMENTS.md) (Version 1.2)  
 **Date:** 2026-12-28  
 **Staffing Assumption:** 1 Senior Full-Stack / AI Platform Engineer (~15 Working Days)  
-**Status:** Draft — Pending Architecture Approval *(Planning deliverable only — no code or migrations generated)*
+**Status:** Approved, Frozen Implementation Baseline *(Explicitly approved for implementation planning — Planning deliverable only; no code or migrations generated)*
 
 ---
 

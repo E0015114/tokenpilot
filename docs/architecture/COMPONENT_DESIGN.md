@@ -4,7 +4,7 @@
 **Baseline BRD:** [BUSINESS_REQUIREMENTS.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/BUSINESS_REQUIREMENTS.md) (Version 1.2)  
 **Date:** 2026-12-28  
 **Architectural Style:** Layered Modular Monolith (Python 3.12 / FastAPI)  
-**Status:** Draft — Pending Architecture Approval *(Logical module design — no application code created in Phase 2)*
+**Status:** Approved, Frozen Implementation Baseline *(Explicitly approved for implementation planning — Logical module design; no application code created in Phase 2)*
 
 ---
 
