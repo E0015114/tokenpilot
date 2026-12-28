@@ -12,8 +12,8 @@
 
 To support realistic target delivery of a genuinely functional PoC within ~3 weeks by a single engineer:
 
-1. **Tier 1 (`Must`) Is Strictly Protected:** Days 1–10 are dedicated exclusively to completing the full end-to-end Tier 1 spine (`Demo Request Execution → Usage Capture → Cost Calculation → 5-Dim Attribution → FinOps Dashboard → 2 Core Optimization Rules & 6-Element Recommendations → 4-Tier Evaluation`) and passing the **Tier 1 Exit Gate** (`DEMO-01`, `DEMO-02` core, `DEMO-03` core, `DEMO-04`, plus `TKPI-02`/`TKPI-03`/`TKPI-06`).
-2. **Tier 2 (`Should`) Starts Only After Tier 1 Exit Gate Passes:** Days 11–13 implement scoped budgets, soft alerts, the Demo Mode pre-request circuit breaker (`DEMO-05`), provenance-stamped exports, recommendation lifecycle tracking, and immutable evaluation lock.
+1. **Tier 1 (`Must`) Is Strictly Protected:** Days 1–10 are dedicated exclusively to completing the full end-to-end Tier 1 spine (`Demo Request Execution → Usage Capture → Cost Calculation → 5-Dim Attribution → FinOps Dashboard → 2 Core Optimization Rules & 6-Element Recommendations → 4-Tier Evaluation`) and passing the **Tier 1 Exit Gate (Milestone M1)** (`DEMO-01`, `DEMO-02` core, `DEMO-03` core, `DEMO-04`, plus `TKPI-02`/`TKPI-03`/`TKPI-06`).
+2. **Tier 2 (`Should`) Is Strictly Post-M1 and Optional Under Schedule Pressure:** Days 11–13 implement scoped budgets, soft alerts, the Demo Mode pre-request circuit breaker (`DEMO-05`), provenance-stamped exports, recommendation lifecycle tracking, and immutable evaluation lock **only after Milestone M1 passes**. If Tier 1 remediation consumes buffer days, Tier 2 items are trimmed or deferred rather than compromising Tier 1 quality or expanding the 3-week delivery horizon.
 3. **Tier 3 (`Could`) Remains Deferred:** `FR-014` (anomaly indicators), `FR-027` (dry-run policy simulation), `FR-029` (persona focus views), `FR-031` (optional live-provider execution), and `FR-032` (duplicate fingerprint & retry waste) are **not scheduled** in the 15-day plan and will only be considered if Days 14–15 stabilization finishes early with buffer remaining.
 
 ---
@@ -35,22 +35,23 @@ To support realistic target delivery of a genuinely functional PoC within ~3 wee
 
 ```mermaid
 flowchart LR
-    P1["Phase 1 (Days 1-3)<br/>Foundation, Schema,<br/>Pricing & Capture"] --> P2["Phase 2 (Days 4-6)<br/>Analytics, 2 Core Rules &<br/>Evaluation Backend"]
-    P2 --> P3["Phase 3 (Days 7-10)<br/>Tier 1 Web SPA &<br/>Tier 1 Exit Gate"]
-    P3 --> G1{"Tier 1 Gate<br/>Pass?"}
-    G1 -- "Yes" --> P4["Phase 4 (Days 11-13)<br/>Tier 2 Budgets, Alerts,<br/>Demo Circuit Breaker & Exports"]
-    G1 -- "Fix Gaps First" --> P3
+    P1["Phase 1 (Days 1-3)<br/>Foundation, Schema,<br/>INSERT-Only Pricing & Capture"] --> P2["Phase 2 (Days 4-6)<br/>Analytics, 2 Core Rules &<br/>4-Tier Evaluation Backend"]
+    P2 --> P3["Phase 3 (Days 7-10)<br/>Tier 1 Web SPA &<br/>Tier 1 Exit Gate (M1)"]
+    P3 --> G1{"M1 Tier 1 Gate<br/>Pass on Time?"}
+    G1 -- "Yes (Days 11-13)" --> P4["Phase 4 (Optional Tier 2)<br/>Budgets, Alerts, Pre-Req<br/>Circuit Breaker & Exports"]
+    G1 -- "Fix Gaps First<br/>(Trim/Defer Tier 2)" --> P3
     P4 --> P5["Phase 5 (Days 14-15)<br/>NFR-001 Benchmarks,<br/>E2E Smoke & Demo Polish"]
+    G1 -- "Late Pass (Day 12-13)<br/>Skip Tier 2" --> P5
 ```
 
 ### Phase 1: Foundation, Persistence, Demo Execution & Cost Engine (Days 1–3) — *Tier 1*
 - **Dependencies:** Approved Phase 2 architecture documents.
 - **Deliverables:**
   - Local Docker Compose (`PostgreSQL 16`), FastAPI app skeleton, `structlog` JSON logging, RFC 7807 error middleware, `ProvenanceGuard`.
-  - Alembic migrations for Tier 1 entities (`pricing_catalog_versions`, `usage_records`, `optimization_policies`, `optimization_recommendations`, `evaluation_*`) with `NUMERIC(18, 8)`, `CHECK` constraints, and composite indexes.
-  - `PricingCostEngine` (append-only versioning + exact 8-decimal `ROUND_HALF_UP` + all 5 `cost_status` states).
+  - Alembic migrations for Tier 1 entities (`pricing_catalog_versions` strictly INSERT-only with `UNIQUE (provider_model, effective_from)` and zero `effective_to` updates, `usage_records`, `optimization_policies`, `optimization_recommendations`, `evaluation_runs` with `telemetry_source`, `execution_source`, `human_review_tier`, `human_approval_rate_simulated_pct`, `human_approval_rate_live_pct`, plus `evaluation_prompt_fixtures`, `evaluation_sample_results`, `evaluation_human_ratings`) with `NUMERIC(18, 8)`, `CHECK` constraints, and composite indexes.
+  - `PricingCostEngine` (INSERT-only versioning + `effective_from <= occurred_at` latest lookup + exact 8-decimal `ROUND_HALF_UP` + all 5 `cost_status` states).
   - `AttributionService` (`unattributed` / `unknown_model` fallbacks + `BKPI-01a/b`).
-  - `TelemetryCaptureService` (strict metadata-only default) + `DemoExecutionEngine` (Customer Support, Internal KM, Business Ops) + idempotent `HISTORICAL_DEMO_DATASET` seeder (25,000+ rows).
+  - `TelemetryCaptureService` (strict metadata-only default) + `DemoExecutionEngine` (single & sequential batch execution across Customer Support, Internal KM, Business Ops; returns `"guardrail": null` while Tier 2 is inactive) + idempotent `HISTORICAL_DEMO_DATASET` seeder (25,000+ rows).
 - **Phase 1 Exit Criteria:**
   - `pytest` passes golden 8-decimal fixture suite with `0.00000000` USD variance (`TKPI-03`).
   - Edge-case tests confirm `PARTIAL_ESTIMATED`, `UNPRICED`, and `UNKNOWN_USAGE` persist `estimated_total_cost = NULL` and zero raw prompt text is stored (`NFR-004`).
@@ -64,9 +65,9 @@ flowchart LR
   - `RecommendationEngine` (6-element contract, deterministic 3-factor confidence matrix $N/C/D$ with $D < 90\%$ cap, What-If counterfactual projector).
   - `EvaluationEngine` + synthetic prompt fixtures (`is_synthetic_only = TRUE`) + deterministic proxy checks (`JsonSchemaCheck`, `RequiredFieldsKeywordsCheck`, `LengthBoundsCheck`, `ErrorFreeCheck`, `LatencySlaCheck`) + human rating endpoints + 4-tier evidence disclosures (`FR-023`).
 - **Phase 2 Exit Criteria:**
-  - Mixed-provenance API test suite proves `0` cross-source leakage across every endpoint (`TKPI-02 = 0`).
+  - Mixed-provenance API test suite proves `0` cross-source leakage across every endpoint including `GET /api/v1/evaluations/*` (`TKPI-02 = 0`).
   - Confidence matrix boundary tests pass all 3 factors and `< 90%` completeness cap; `TKPI-06 = 100%`.
-  - Evaluation API returns strictly separated `heuristic_proxy_pass_rate`, `human_approval_rate_simulated`, `human_approval_rate_live: null`, and mandatory simulation disclosure.
+  - Evaluation API enforces `evaluation_runs.telemetry_source` scoping, stores `human_approval_rate_simulated_pct` and `human_approval_rate_live_pct` in mutually exclusive columns, and returns mandatory 4-tier disclosures.
 
 ### Phase 3: Tier 1 Frontend SPA & Tier 1 Exit Gate (Days 7–10) — *Tier 1*
 - **Dependencies:** Phase 2 exit gate (stable `/api/v1` OpenAPI contracts).
@@ -77,15 +78,15 @@ flowchart LR
   - Unassisted UI walkthrough passes **`DEMO-01`**, **`DEMO-02` (core attribution & provenance)**, **`DEMO-03` (core prompt bloat)**, and **`DEMO-04` (quality rejection)** end-to-end with zero paid LLM API keys.
   - All `Must` user stories (`US-001`–`US-008`, `US-016`) pass automated and manual acceptance criteria.
 
-### Phase 4: Tier 2 Spend Guardrails, Exports & Evidence Auditability (Days 11–13) — *Tier 2 Should*
-- **Dependencies:** **Milestone M1 (Tier 1 Exit Gate) MUST pass first.**
+### Phase 4: Tier 2 Spend Guardrails, Exports & Evidence Auditability (Days 11–13) — *Tier 2 Should (Optional Under Schedule Pressure)*
+- **Dependencies:** **Milestone M1 (Tier 1 Exit Gate) MUST pass first.** If Tier 1 requires Days 11–12 for defect closure, prioritize `DEMO-05` guardrails first and trim/defer exports (`FR-015`), disposition transitions (`FR-019`), or evaluation lock (`FR-024`) — or defer all of Phase 4 — rather than risking Tier 1 quality or exceeding 15 working days.
 - **Deliverables:**
-  - Alembic migration for `budgets`, `budget_alerts`, `guardrail_events`.
-  - `BudgetGuardrailService`: scoped budgets (`FR-025`), multi-threshold soft alerts + `BKPI-03` (`FR-026`), single-node Demo Mode pre-request circuit breaker with estimation-variance logging (`FR-028`).
+  - Alembic migration for `budgets`, `budget_alerts`, `guardrail_events` (including `requested_provider_model` and `executed_provider_model`).
+  - `BudgetGuardrailService` wired conditionally into `DemoExecutionEngine`: scoped budgets (`FR-025`), multi-threshold soft alerts + `BKPI-03` (`FR-026`), single-node per-request Demo Mode pre-request circuit breaker supporting `ALLOWED`, `BLOCKED` (HTTP `429` for single request + persisted `ZERO_BLOCKED` `request_id`; `200 OK` item summary for sequential batches), and `FALLBACK_ROUTED` (attributed and priced under the actually executed `fallback_provider_model`) (`FR-028`).
   - Provenance-stamped CSV/JSON attribution export (`FR-015`), recommendation disposition transitions (`FR-019`), and immutable evaluation lock (`FR-024`).
-  - Frontend views for Budgets, Soft Alerts, Demo Circuit-Breaker Event Log, and Export/Disposition controls.
-- **Milestone M2 — Tier 2 Gate (End of Day 13):**
-  - **`DEMO-05`** passes end-to-end (70%/90% alerts, 100% pre-request block/fallback with `ZERO_BLOCKED`, estimation variance disclosed, uncapped scope unaffected; `TKPI-05 = 100%`).
+  - Frontend Tier 2 views for Budgets, Soft Alerts, Demo Circuit-Breaker Event Log, and Export/Disposition controls.
+- **Milestone M2 — Tier 2 Gate (End of Day 13, Optional):**
+  - **`DEMO-05`** passes end-to-end (70%/90% alerts, single-request HTTP `429` with persisted `ZERO_BLOCKED` `request_id`, sequential batch partial-execution + mid-batch cap trip, fallback-model attribution & pricing, estimation variance disclosed, uncapped scope unaffected; `TKPI-05 = 100%`).
   - `US-009`, `US-010`, `US-013`, `US-014` pass all acceptance criteria.
 
 ### Phase 5: Benchmarking, End-to-End Verification & Demo Polish (Days 14–15) — *Stabilization*
@@ -104,7 +105,7 @@ flowchart LR
 | Test Level | Tools | Scope & Mandatory Invariants Verified |
 | :--- | :--- | :--- |
 | **Unit Tests** | `pytest` | `PricingCostEngine` 8-decimal `ROUND_HALF_UP` & all 5 `cost_status` states (`TKPI-03`); `AttributionService` `unattributed`/`unknown_model` fallbacks; `ConfidenceMatrixCalculator` 3-factor boundaries & $D < 90\%$ cap (`FR-017`); deterministic `QualityProxyCheck` rules (`FR-021`); pre-request budget math (`FR-028`). |
-| **API & DB Integration Tests** | `pytest` + `httpx` + PostgreSQL 16 | `TKPI-02` zero-violation provenance segregation across all endpoints; PostgreSQL `CHECK` constraint enforcement (`NULL` total cost on `PARTIAL_ESTIMATED`/`UNPRICED`/`UNKNOWN_USAGE`); append-only pricing immutability (`FR-011`); metadata-only persistence audit (`NFR-004`); RFC 7807 error contracts; `TKPI-01`, `TKPI-05`, `TKPI-06`. |
+| **API & DB Integration Tests** | `pytest` + `httpx` + PostgreSQL 16 | `TKPI-02` zero-violation provenance segregation across all endpoints (including `evaluation_runs` and child ratings/samples); PostgreSQL `CHECK` constraints (`NULL` total cost on `PARTIAL_ESTIMATED`/`UNPRICED`/`UNKNOWN_USAGE`, mutual exclusion of `human_approval_rate_simulated_pct` vs. `human_approval_rate_live_pct`); INSERT-only pricing immutability (`FR-011`); metadata-only persistence audit (`NFR-004`); Tier 1 `"guardrail": null` contract; Tier 2 single-request HTTP `429` `ZERO_BLOCKED` persistence, sequential batch mid-batch cap trip (`200 OK`), and `FALLBACK_ROUTED` fallback-model attribution/pricing; `TKPI-01`, `TKPI-05`, `TKPI-06`. |
 | **Frontend Component Tests** | `Vitest` + React Testing Library | Provenance Scope Banner visibility, Estimated Cost Disclaimer rendering, 4-tier evaluation disclosure banners (`FR-023`), data-quality exclusion counters (`PARTIAL_ESTIMATED`/`UNPRICED`/`UNKNOWN_USAGE`). |
 | **End-to-End Smoke Tests** | `Playwright` | Automated browser verification of `DEMO-01`, `DEMO-02`, `DEMO-03`, `DEMO-04` (Tier 1 gate), and `DEMO-05` (Tier 2 gate) with zero external API keys (`NFR-005`). |
 | **Performance Benchmark** | Python benchmark CLI | Exact `NFR-001` / `TKPI-04` protocol (100 warm-up + 1,000 capture runs; 10 warm-up + 100 dashboard queries across 5 patterns over 25k–50k rows; nearest-rank p95). |

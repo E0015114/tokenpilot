@@ -25,16 +25,21 @@ API Routers (HTTP/Pydantic) → Application/Domain Services → Repositories (SQ
 ## 2. Detailed Module Specifications (All 11 Modules)
 
 ### Module 1: Demo Request Execution Engine (`Tier 1 Must`)
-- **BRD Mapping:** `FR-001`, `FR-002`, `FR-005`, `FR-031` *(extension seam)*, `NFR-005`, `UC-01`, `UC-06`
+- **BRD Mapping:** `FR-001`, `FR-002`, `FR-005`, `FR-028` *(Tier 2 integration)*, `FR-031` *(Tier 3 seam)*, `NFR-005`, `UC-01`, `UC-06`
 - **Responsibilities:**
   - Executes synthetic LLM requests deterministically in Demo Mode across the three named enterprise domains (**Customer Support** `ticket_summarization`, **Internal Knowledge Management** `policy_qa`, **Business Operations** `invoice_extraction`) with zero external API keys.
   - Produces repeatable synthetic outputs, token counts (`input_tokens`, `output_tokens`), and simulated latencies driven by seeded deterministic formulas (prompt hash + model tier + scenario profile).
-  - Invokes the optional Tier 2 `BudgetGuardrailService.evaluate_pre_request()` hook when an enforceable Demo cap is active for the target scope.
-  - Passes execution telemetry immediately to `TelemetryCaptureService.capture_request()`, discarding raw prompt/response text unless invoked in an explicit opt-in synthetic evaluation run (`DEC-08`).
+  - **Conditional Tier 2 Guardrail Hook:** When Tier 2 guardrails are disabled (during Tier 1 or when `ENABLE_TIER2_GUARDRAILS=false`), execution proceeds directly to simulation and capture with `guardrail = None` in the result DTO. When Tier 2 guardrails are active and a hard-cap budget matches the request scope:
+    - Calls `BudgetGuardrailService.evaluate_pre_request()` prior to simulation.
+    - **`ALLOWED`:** Executes requested `provider_model`, captures usage, and records post-request actual cost & estimation variance in `guardrail_events`.
+    - **`BLOCKED`:** Skips simulation, persists a `usage_records` row (`execution_status = blocked_by_policy`, `input_tokens = 0`, `output_tokens = 0`, `total_tokens = 0`, `cost_status = ZERO_BLOCKED`, `estimated_total_cost = 0.00000000`, `estimated_avoided_cost = pre_request_estimated_cost`) and a linked `guardrail_events` row (`action_taken = BLOCKED`), returning the persisted `request_id` and guardrail details so the API layer can emit HTTP `429` (single request) or an item-level blocked entry (batch).
+    - **`FALLBACK_ROUTED`:** Substitutes `fallback_provider_model` and executes simulation against the fallback model. `usage_records.provider_model` records the **actually executed `fallback_provider_model`**, `PricingCostEngine` prices the call using the fallback model's effective pricing version, and `guardrail_events` records `action_taken = FALLBACK_ROUTED` with both `requested_provider_model` and `executed_provider_model`.
+  - **Sequential Per-Item Batch Execution (`count > 1`):** Processes batch items strictly sequentially in a single-node loop; each item $i$ runs its own pre-request guardrail check against the updated recorded spend reflecting items $1..i-1$, persists its own `usage_records` row (and `guardrail_events` row if Tier 2 active), and aggregates per-item outcomes (`executed_count`, `fallback_count`, `blocked_count`).
+  - Passes execution telemetry immediately to `TelemetryCaptureService.capture_usage()`, discarding raw prompt/response text unless invoked in an explicit opt-in synthetic evaluation run (`DEC-08`).
   - Isolates optional live-provider execution (`FR-031`, Tier 3) behind `ModelExecutionPort` (`DemoSimulationAdapter` active by default; `LiveProviderAdapter` disabled by default via `ENABLE_LIVE_PROVIDER=false`).
 - **Key Interface:**
   - `execute_demo_request(cmd: DemoExecuteCommand) -> DemoExecutionResult`
-  - `execute_batch_scenario(scenario_code: str, count: int) -> BatchExecutionSummary`
+  - `execute_demo_batch(cmd: DemoExecuteCommand) -> DemoBatchExecutionResult`
   - `list_demo_workloads() -> list[DemoWorkloadProfile]`
 - **Dependencies:** `BudgetGuardrailService` *(optional Tier 2 hook)*, `TelemetryCaptureService`, `ModelExecutionPort`.
 
@@ -92,7 +97,7 @@ API Routers (HTTP/Pydantic) → Application/Domain Services → Repositories (SQ
 ### Module 5: Pricing & Cost Calculation Engine (`Tier 1 Must`)
 - **BRD Mapping:** `FR-009`, `FR-010`, `FR-011`, `NFR-007`, `TKPI-03`, `UC-01`
 - **Responsibilities:**
-  - Manages the append-only, effective-dated standard input/output model pricing catalog (`pricing_catalog_versions`). Adding a new rate inserts a new version and closes the prior `effective_to` without modifying historical costs (`FR-011`).
+  - Manages the strictly **INSERT-only, append-only** effective-dated standard input/output model pricing catalog (`pricing_catalog_versions`, unique on `(provider_model, effective_from)`). Adding a new rate inserts a new row with zero `UPDATE`s on existing rows; active rate lookup resolves the single latest row with `effective_from <= occurred_at` (`FR-011`).
   - Executes all monetary calculations strictly in Python `decimal.Decimal`, quantized to `Decimal("0.00000001")` using `ROUND_HALF_UP`:
     - `estimated_input_cost = (Decimal(input_tokens) / Decimal(1_000_000)) * input_rate_per_1m`
     - `estimated_output_cost = (Decimal(output_tokens) / Decimal(1_000_000)) * output_rate_per_1m`
@@ -167,20 +172,24 @@ API Routers (HTTP/Pydantic) → Application/Domain Services → Repositories (SQ
 ### Module 9: Evaluation Engine (`Tier 1 Must`; Immutable Record `Tier 2 Should`; Live Adapter `Tier 3 Could`)
 - **BRD Mapping:** `FR-020`, `FR-021`, `FR-022`, `FR-023`, `FR-024` *(Tier 2)*, `FR-031` *(Tier 3)*, `BKPI-05`, `BKPI-06`, `UC-04`
 - **Responsibilities:**
+  - Enforces the 3-discriminator evaluation provenance model (`DATA_ARCHITECTURE.md` Section 3.4):
+    - Sets `evaluation_runs.telemetry_source` to match the active workspace / linked `recommendation.telemetry_source` (and requires `telemetry_source = 'LIVE_PROVIDER'` whenever `execution_source = 'LIVE_PROVIDER'`).
+    - Sets `execution_source` (`DETERMINISTIC_SIMULATION` vs. optional `LIVE_PROVIDER`) and deterministically derives `human_review_tier` (`SIMULATED_OUTPUT_REVIEW` vs. `LIVE_MODEL_REVIEW`).
+    - Ensures all evaluation reads and child queries (`evaluation_sample_results`, `evaluation_human_ratings`) filter strictly through `evaluation_runs.telemetry_source = :telemetry_source` (zero provenance leakage).
   - Runs side-by-side Baseline vs. Candidate comparisons across opt-in synthetic fixtures (`evaluation_prompt_fixtures`, verifying `is_synthetic_only = TRUE` in Phase 1).
   - Executes deterministic **Heuristic Quality Proxy Checks (`FR-021`)** via pluggable `QualityProxyCheck` implementations: `JsonSchemaCheck`, `RequiredFieldsKeywordsCheck`, `LengthBoundsCheck`, `ErrorFreeCheck`, and `LatencySlaCheck`.
-  - Records structured **Human Quality Ratings (`FR-022`)** (`Pass` / `Borderline` / `Fail`, criteria scores, reviewer notes) and computes `BKPI-06` strictly separated into three non-blended figures:
-    1. `heuristic_proxy_pass_rate`
-    2. `human_approval_rate_simulated` *(when `execution_source = DETERMINISTIC_SIMULATION`)*
-    3. `human_approval_rate_live` *(only when optional `FR-031` `LIVE_PROVIDER` is executed)*
+  - Records structured **Human Quality Ratings (`FR-022`)** (`Pass` / `Borderline` / `Fail`, criteria scores, reviewer notes) and populates the matching mutually exclusive column on `evaluation_runs` (`BKPI-06`):
+    1. `heuristic_baseline_pass_pct` & `heuristic_candidate_pass_pct`
+    2. `human_approval_rate_simulated_pct` *(populated only when `human_review_tier = SIMULATED_OUTPUT_REVIEW`; `human_approval_rate_live_pct = NULL`)*
+    3. `human_approval_rate_live_pct` *(populated only when optional `FR-031` `LIVE_MODEL_REVIEW` runs; `human_approval_rate_simulated_pct = NULL`)*
   - Enforces **4-Tier Evidence Labeling (`FR-023`)** on every response so deterministic simulated outputs always carry the disclosure that they validate workflow/costing mechanics and **never** prove actual LLM semantic quality.
   - Computes aligned eligible `BKPI-05` Unit Cost Delta (with Eligibility Coverage) across the evaluated sample set.
   - *(Tier 2 `FR-024`)* Locks completed evaluation run summaries as immutable evidence records.
 - **Key Interface:**
-  - `run_evaluation(cmd: RunEvaluationCommand) -> EvaluationRunDTO`
-  - `submit_human_rating(run_id: UUID, cmd: SubmitHumanRatingCommand) -> EvaluationRunDTO`
-  - `finalize_evaluation(run_id: UUID, verdict: EvaluationVerdict) -> EvaluationRunDTO` *(Tier 2)*
-  - `get_evaluation(run_id: UUID) -> EvaluationRunDTO`
+  - `run_evaluation(source: TelemetrySource, cmd: RunEvaluationCommand) -> EvaluationRunDTO`
+  - `submit_human_rating(source: TelemetrySource, run_id: UUID, cmd: SubmitHumanRatingCommand) -> EvaluationRunDTO`
+  - `finalize_evaluation(source: TelemetrySource, run_id: UUID, verdict: EvaluationVerdict) -> EvaluationRunDTO` *(Tier 2)*
+  - `get_evaluation(source: TelemetrySource, run_id: UUID) -> EvaluationRunDTO`
 - **Dependencies:** `ProvenanceGuard`, `DemoExecutionEngine`, `PricingCostEngine`, `EvaluationRepository`, `RecommendationRepository`.
 
 ---
@@ -190,16 +199,18 @@ API Routers (HTTP/Pydantic) → Application/Domain Services → Repositories (SQ
 - **Responsibilities:**
   - Manages provenance-bound estimated spend budgets (`budgets`) scoped to any subset of the 5 attribution dimensions.
   - Evaluates cumulative `ESTIMATED` spend in the current budget period against warning (e.g., 70%), critical (e.g., 90%), and breached (100%) thresholds, persisting `budget_alerts` (avoiding duplicate alerts per period/severity) and computing `BKPI-03` (Breach Lead Time on breaching periods + Breach Avoidance Rate).
-  - **Demo Mode Pre-Request Circuit Breaker (`FR-028`):** For active hard-cap budgets in `DETERMINISTIC_SIMULATION`, performs a synchronous single-node pre-request check:
-    1. Queries `current_recorded_estimated_spend` for the matching scope and period.
-    2. Requests `pre_request_estimated_cost` from `PricingCostEngine` using prompt input estimate + configured `max_output_tokens_bound`.
-    3. If `current_recorded_estimated_spend + pre_request_estimated_cost > limit_usd`, returns `BLOCK` (logging `blocked_by_policy` / `ZERO_BLOCKED`) or `FALLBACK_MODEL` (rerouting to `fallback_provider_model`).
-    4. After permitted execution completes, logs `post_request_actual_cost` and `estimation_variance_usd` to `guardrail_events`, explicitly labeled as a *Practical Single-Node PoC Spending Guardrail (Not a Strict Distributed Production Financial Guarantee)*.
+  - **Demo Mode Pre-Request Circuit Breaker (`FR-028`):** Active only when Tier 2 guardrails are enabled and a matching hard-cap budget exists in `DETERMINISTIC_SIMULATION`. Invoked synchronously before **every single request** (including each sequential item inside a batch):
+    1. Queries `current_recorded_estimated_spend` (`ESTIMATED` rows in the current period for the matching budget scope).
+    2. Requests `pre_request_estimated_cost` for the requested `provider_model` from `PricingCostEngine` using prompt input estimate + configured `max_output_tokens_bound`.
+    3. **Within Cap (`current + pre_request <= limit_usd`):** Returns `ALLOWED`; after execution completes, writes a `guardrail_events` row with `requested_provider_model = executed_provider_model`, `post_request_actual_cost`, and `estimation_variance_usd = post_request_actual_cost - pre_request_estimated_cost`.
+    4. **Exceeds Cap & Action = `BLOCK`:** Returns `BLOCKED` with `budget_id`, `prior_recorded_spend_usd`, `pre_request_estimated_cost`, and `configured_cap_usd`. `DemoExecutionEngine` skips simulation, persists `usage_records` (`execution_status = blocked_by_policy`, `cost_status = ZERO_BLOCKED`, `estimated_total_cost = 0.00000000`, `estimated_avoided_cost = pre_request_estimated_cost`), and `BudgetGuardrailService` persists the linked `guardrail_events` row (`action_taken = BLOCKED`, `executed_provider_model = NULL`, `post_request_actual_cost = 0.00000000`, `estimation_variance_usd = NULL`).
+    5. **Exceeds Cap & Action = `FALLBACK_MODEL`:** Returns `FALLBACK_ROUTED` with `fallback_provider_model`. `DemoExecutionEngine` runs and captures usage under the **actually executed `fallback_provider_model`** (priced via the fallback model's effective pricing version), and `BudgetGuardrailService` logs `guardrail_events` (`action_taken = FALLBACK_ROUTED`, `requested_provider_model`, `executed_provider_model = fallback_provider_model`, `post_request_actual_cost`, `estimation_variance_usd = NULL`).
+    6. Every guardrail response carries the disclosure: *Practical Single-Node PoC Spending Guardrail — Not a Strict Distributed Production Financial Guarantee*.
 - **Key Interface:**
   - `create_budget(cmd: CreateBudgetCommand) -> BudgetDTO`
   - `list_budgets_with_status(source: TelemetrySource) -> list[BudgetStatusDTO]`
   - `evaluate_pre_request(req: GuardrailCheckInput) -> GuardrailDecision`
-  - `record_post_request_variance(event_id: UUID, actual_cost: Decimal) -> None`
+  - `record_guardrail_event(cmd: RecordGuardrailEventCommand) -> GuardrailEventDTO`
   - `evaluate_post_request_alerts(source: TelemetrySource, record: UsageRecordDTO) -> list[BudgetAlertDTO]`
   - `list_alerts(source: TelemetrySource) -> list[BudgetAlertDTO]`
   - `list_guardrail_events(source: TelemetrySource) -> list[GuardrailEventDTO]`

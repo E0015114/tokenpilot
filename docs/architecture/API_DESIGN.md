@@ -46,9 +46,9 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 | :--- | :--- | :--- |
 | `400` | `INVALID_FILTER_RANGE`, `INVALID_DISPOSITION_TRANSITION` | Malformed date range (`start > end`) or invalid state transition. |
 | `404` | `RECOMMENDATION_NOT_FOUND`, `EVALUATION_NOT_FOUND`, `BUDGET_NOT_FOUND` | Target resource ID does not exist. |
-| `409` | `EVALUATION_IMMUTABLE`, `PRICING_WINDOW_CONFLICT` | Attempt to mutate finalized evaluation (`FR-024`) or overlapping pricing window. |
+| `409` | `EVALUATION_IMMUTABLE`, `PRICING_VERSION_DUPLICATE` | Attempt to mutate finalized evaluation (`FR-024`) or duplicate `(provider_model, effective_from)` on append-only pricing catalog. |
 | `422` | `PROVENANCE_REQUIRED`, `VALIDATION_ERROR`, `LIVE_PROVIDER_DISABLED` | Pydantic schema failure, missing `telemetry_source`, or live execution requested while disabled (`FR-031`). |
-| `429` | `DEMO_BUDGET_CAP_EXCEEDED` | Demo Mode pre-request circuit breaker intercepted request with action `BLOCK` (`FR-028`). *(Logged as `blocked_by_policy` / `ZERO_BLOCKED`.)* |
+| `429` | `DEMO_BUDGET_CAP_EXCEEDED` | Single-request (`count = 1`) Demo Mode pre-request circuit breaker intercepted request with action `BLOCK` (`FR-028`). The blocked attempt is persisted as `usage_records` (`blocked_by_policy` / `ZERO_BLOCKED`) and `guardrail_events` (`BLOCKED`), and the RFC 7807 response body includes the persisted `request_id` and guardrail details (see Section 3.1.2). *(Batch calls with `count > 1` return `200 OK` with per-item outcomes.)* |
 | `500` | `INTERNAL_ERROR` | Unexpected unhandled fault (never leaks stack traces or env vars). |
 
 ---
@@ -60,7 +60,7 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 | Method | Path | Purpose | BRD Mapping |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/demo/workloads` | List available synthetic enterprise workloads (Support, KM, Ops) and task categories. | `FR-002`, `US-001` |
-| `POST` | `/api/v1/demo/execute` | Execute one or batch deterministic simulated requests (`DETERMINISTIC_SIMULATION`), applying Tier 2 pre-request guardrail if active. | `FR-001`, `FR-002`, `FR-003`, `FR-005`, `FR-010`, `FR-028`, `US-001`, `US-003`, `US-010` |
+| `POST` | `/api/v1/demo/execute` | Execute a single (`count = 1`) or sequential batch (`count > 1`) of deterministic simulated requests (`DETERMINISTIC_SIMULATION`). When Tier 2 guardrails are disabled, returns `"guardrail": null`; when active, runs per-request pre-request checks before each item. | `FR-001`, `FR-002`, `FR-003`, `FR-005`, `FR-010`, `FR-028`, `US-001`, `US-003`, `US-010` |
 | `POST` | `/api/v1/demo/seed` | Idempotently load/reset the repeatable `HISTORICAL_DEMO_DATASET` (including intentional `unattributed`, `UNPRICED`, and `PARTIAL_ESTIMATED` showcase records). | `FR-008`, `US-005`, `DEMO-02` |
 
 ### 2.2 Versioned Pricing Catalog (`Tier 1 Must`)
@@ -96,11 +96,12 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 
 | Method | Path | Purpose | BRD Mapping |
 | :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/evaluations` | List evaluation runs strictly scoped to required `telemetry_source` query param (zero provenance leakage). | `FR-004`, `FR-020`, `FR-023`, `US-007` |
 | `GET` | `/api/v1/evaluations/fixtures` | List opt-in synthetic PoC prompt fixtures (`is_synthetic_only: true`) and deterministic proxy rubrics per use case. | `FR-020`, `FR-021`, `US-007`, `US-016` |
-| `POST` | `/api/v1/evaluations/run` | Execute Baseline vs. Candidate side-by-side comparison + automated Heuristic Quality Proxy checks, enforcing 4-tier disclosure labels. | `FR-020`, `FR-021`, `FR-023`, `US-007` |
-| `GET` | `/api/v1/evaluations/{run_id}` | Retrieve side-by-side outputs, measured cost/latency deltas, heuristic proxy results, human ratings, and aligned `BKPI-05`/`BKPI-06`. | `FR-020`–`FR-024`, `US-007`, `US-008` |
-| `POST` | `/api/v1/evaluations/{run_id}/ratings` | Submit structured human rating (`Pass` / `Borderline` / `Fail`, criteria scores, notes) tagged with explicit `human_review_tier`. | `FR-022`, `FR-023`, `US-008` |
-| `POST` | `/api/v1/evaluations/{run_id}/finalize` | *(Tier 2 Should)* Record overall verdict and lock the evaluation evidence record (`is_immutable = true`). | `FR-024`, `US-014` |
+| `POST` | `/api/v1/evaluations/run` | Execute Baseline vs. Candidate side-by-side comparison + automated Heuristic Quality Proxy checks; requires explicit `telemetry_source` (matching linked recommendation if provided) and enforces 4-tier disclosure labels. | `FR-004`, `FR-020`, `FR-021`, `FR-023`, `US-007` |
+| `GET` | `/api/v1/evaluations/{run_id}` | Retrieve side-by-side outputs, measured cost/latency deltas, heuristic proxy results, human ratings, and aligned `BKPI-05`/`BKPI-06` (requires matching `telemetry_source` query param; returns `404` on provenance mismatch). | `FR-004`, `FR-020`–`FR-024`, `US-007`, `US-008` |
+| `POST` | `/api/v1/evaluations/{run_id}/ratings` | Submit structured human rating (`Pass` / `Borderline` / `Fail`, criteria scores, notes) scoped to `telemetry_source` and tagged with parent run's `human_review_tier`. | `FR-004`, `FR-022`, `FR-023`, `US-008` |
+| `POST` | `/api/v1/evaluations/{run_id}/finalize` | *(Tier 2 Should)* Record overall verdict and lock the evaluation evidence record (`is_immutable = true`, scoped to `telemetry_source`). | `FR-024`, `US-014` |
 
 ### 2.6 Budgets, Soft Alerts & Demo Mode Circuit Breaker (`Tier 2 Should`)
 
@@ -137,7 +138,7 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 ```
 - **Validation Rules:** `count` ∈ `[1, 100]`; `simulate_edge_case` optional enum (`null` | `MISSING_ATTRIBUTION` | `UNPRICED_MODEL` | `PARTIAL_TOKENS` | `MISSING_TOKENS` | `ERROR_RETRY`) strictly for deterministic testing of `FR-005`/`007`/`010`; raw prompt text is not accepted on this capture endpoint (enforcing metadata-only default `DEC-08`).
 
-**Response Payload (`201 Created`):**
+**Tier 1 Default Response (`201 Created`, `count = 1`, Tier 2 Guardrails Disabled — `guardrail` is `null`):**
 ```json
 {
   "meta": {
@@ -148,6 +149,7 @@ All `4xx` / `5xx` errors return `application/problem+json`:
     "request_id": "2c8d1a4b-6f91-4d30-9f1a-0c8b7e12a301"
   },
   "data": {
+    "request_id": "2c8d1a4b-6f91-4d30-9f1a-0c8b7e12a301",
     "execution_status": "success",
     "usage_completeness": "COMPLETE",
     "cost_status": "ESTIMATED",
@@ -172,16 +174,111 @@ All `4xx` / `5xx` errors return `application/problem+json`:
       "estimated_total_cost": "0.00730000",
       "estimated_partial_cost": null
     },
-    "guardrail": {
-      "checked": true,
-      "action_taken": "ALLOWED",
-      "pre_request_estimated_cost": "0.01060000",
-      "estimation_variance_usd": "-0.00330000",
-      "guardrail_scope_notice": "Practical single-node PoC spending guardrail — not a strict distributed production financial guarantee."
-    }
+    "guardrail": null
   }
 }
 ```
+
+#### 3.1.1 Tier 2 Guardrail Behavior — `ALLOWED` & `FALLBACK_ROUTED` (`201 Created`, `count = 1`)
+When Tier 2 guardrails are enabled and a hard-cap budget matches the scope, `data.guardrail` is populated:
+- **`ALLOWED`:** Request executes on the requested `provider_model`; `guardrail` reports `action_taken: "ALLOWED"`, `pre_request_estimated_cost`, `estimation_variance_usd` (`post_request_actual_cost - pre_request_estimated_cost`), and `guardrail_scope_notice`.
+- **`FALLBACK_ROUTED`:** When `hard_cap_action = "FALLBACK_MODEL"` triggers, execution runs against `fallback_provider_model`. `data.attribution.provider_model` records the **actually executed fallback model**, `data.cost` is priced using the **fallback model's** effective `pricing_version_id`, and `data.guardrail` records the reroute transparently:
+
+```json
+"attribution": {
+  "application": "Ops Document Processor",
+  "department_team": "Business Operations",
+  "environment": "demo",
+  "provider_model": "lightweight-chat-v1",
+  "use_case": "invoice_extraction"
+},
+"guardrail": {
+  "checked": true,
+  "budget_id": "b1002200-4411-4a00-8811-001122334455",
+  "guardrail_event_id": "e9001122-3344-4555-8666-778899001122",
+  "action_taken": "FALLBACK_ROUTED",
+  "requested_provider_model": "frontier-chat-v1",
+  "executed_provider_model": "lightweight-chat-v1",
+  "prior_recorded_spend_usd": "0.04800000",
+  "pre_request_estimated_cost": "0.01060000",
+  "configured_cap_usd": "0.05000000",
+  "estimation_variance_usd": null,
+  "guardrail_scope_notice": "Practical single-node PoC spending guardrail — not a strict distributed production financial guarantee."
+}
+```
+
+#### 3.1.2 Tier 2 Guardrail Behavior — Single-Request `BLOCKED` (`429 Too Many Requests`, `count = 1`)
+When `hard_cap_action = "BLOCK"` intercepts a single request, TokenPilot **persists** the intercepted attempt to `usage_records` (`execution_status = "blocked_by_policy"`, `input_tokens = 0`, `output_tokens = 0`, `total_tokens = 0`, `cost_status = "ZERO_BLOCKED"`, `estimated_total_cost = "0.00000000"`, `estimated_avoided_cost = pre_request_estimated_cost`) and `guardrail_events` (`action_taken = "BLOCKED"`), and returns HTTP `429` (`application/problem+json`) containing the persisted `request_id` and structured guardrail result:
+
+```json
+{
+  "type": "https://tokenpilot.internal/errors/demo-budget-cap-exceeded",
+  "title": "Demo Budget Hard Cap Exceeded",
+  "status": 429,
+  "detail": "Pre-request spend check exceeded configured Demo Mode hard cap for scope use_case=invoice_extraction. Request blocked prior to execution and logged as ZERO_BLOCKED.",
+  "instance": "/api/v1/demo/execute",
+  "error_code": "DEMO_BUDGET_CAP_EXCEEDED",
+  "request_id": "7a440011-2233-4455-9666-aabbccddeeff",
+  "guardrail_result": {
+    "telemetry_source": "DETERMINISTIC_SIMULATION",
+    "execution_status": "blocked_by_policy",
+    "cost_status": "ZERO_BLOCKED",
+    "estimated_total_cost": "0.00000000",
+    "estimated_avoided_cost": "0.01060000",
+    "budget_id": "b1002200-4411-4a00-8811-001122334455",
+    "guardrail_event_id": "e9009988-7766-4555-8444-332211009988",
+    "action_taken": "BLOCKED",
+    "requested_provider_model": "frontier-chat-v1",
+    "executed_provider_model": null,
+    "prior_recorded_spend_usd": "0.04800000",
+    "pre_request_estimated_cost": "0.01060000",
+    "configured_cap_usd": "0.05000000",
+    "guardrail_scope_notice": "Practical single-node PoC spending guardrail — not a strict distributed production financial guarantee."
+  }
+}
+```
+
+#### 3.1.3 Batch Execution Contract (`200 OK`, `count > 1`)
+Batch calls (`count` ∈ `[2, 100]`) execute **sequentially, one item at a time**. When Tier 2 guardrails are active, the pre-request budget check executes **before every individual item** against cumulative recorded spend updated by prior items in the same batch. Each item persists its own `usage_records` row (`ESTIMATED` or `ZERO_BLOCKED`) and `guardrail_events` row. The endpoint returns **`200 OK`** with an item-by-item summary so partial executions prior to cap breach are never discarded:
+
+```json
+{
+  "meta": {
+    "telemetry_source": "DETERMINISTIC_SIMULATION",
+    "provenance_segregated": true,
+    "cost_basis_disclaimer": "Estimated inference cost based on configured versioned rate card — not reconciled vendor invoices.",
+    "metadata_only_captured": true,
+    "request_id": "9911aa22-3344-4555-8666-001122334455"
+  },
+  "data": {
+    "total_requested": 10,
+    "executed_count": 6,
+    "fallback_count": 0,
+    "blocked_count": 4,
+    "items": [
+      {
+        "sequence_index": 1,
+        "request_id": "1111...",
+        "execution_status": "success",
+        "cost_status": "ESTIMATED",
+        "provider_model": "frontier-chat-v1",
+        "estimated_total_cost": "0.00730000",
+        "guardrail_action": "ALLOWED"
+      },
+      {
+        "sequence_index": 7,
+        "request_id": "7777...",
+        "execution_status": "blocked_by_policy",
+        "cost_status": "ZERO_BLOCKED",
+        "provider_model": "frontier-chat-v1",
+        "estimated_total_cost": "0.00000000",
+        "guardrail_action": "BLOCKED"
+      }
+    ]
+  }
+}
+```
+*(When Tier 2 guardrails are disabled, `guardrail_action` is `null`, `fallback_count` is `0`, and `blocked_count` is `0`.)*
 
 ### 3.2 FinOps Dashboard Overview (`GET /api/v1/analytics/overview?telemetry_source=HISTORICAL_DEMO_DATASET`)
 
@@ -283,13 +380,13 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 }
 ```
 
-### 3.4 4-Tier Quality Evaluation Result (`GET /api/v1/evaluations/{run_id}`)
+### 3.4 4-Tier Quality Evaluation Result (`GET /api/v1/evaluations/{run_id}?telemetry_source=HISTORICAL_DEMO_DATASET`)
 
 **Response Payload (`200 OK`):**
 ```json
 {
   "meta": {
-    "telemetry_source": "DETERMINISTIC_SIMULATION",
+    "telemetry_source": "HISTORICAL_DEMO_DATASET",
     "provenance_segregated": true,
     "cost_basis_disclaimer": "Estimated inference cost based on configured versioned rate card — not reconciled vendor invoices.",
     "request_id": "19aa8201-7c33-4a12-9012-77aa11223344"
@@ -298,6 +395,7 @@ All `4xx` / `5xx` errors return `application/problem+json`:
     "evaluation_run_id": "77bc1100-4455-4a11-8899-112233445566",
     "recommendation_id": "f4c10088-221a-4b78-b910-001122334455",
     "evidence_tiers": {
+      "telemetry_source": "HISTORICAL_DEMO_DATASET",
       "execution_source": "DETERMINISTIC_SIMULATION",
       "human_review_tier": "SIMULATED_OUTPUT_REVIEW",
       "simulation_disclosure": "Deterministic simulation results validate workflow and costing mechanics only and do NOT demonstrate actual LLM semantic quality or real model equivalence.",
@@ -323,6 +421,7 @@ All `4xx` / `5xx` errors return `application/problem+json`:
   }
 }
 ```
+*(Notice how `telemetry_source = "HISTORICAL_DEMO_DATASET"` binds the evaluation run cleanly to its originating recommendation's provenance workspace, while `execution_source = "DETERMINISTIC_SIMULATION"` and `human_review_tier = "SIMULATED_OUTPUT_REVIEW"` explicitly disclose how the candidate outputs were generated and reviewed.)*
 
 ---
 
@@ -334,4 +433,4 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 | **`DEMO-02` (Attribution & Provenance)** | `POST /api/v1/demo/seed` → `GET /api/v1/analytics/overview?telemetry_source=HISTORICAL_DEMO_DATASET` → `GET /api/v1/analytics/breakdown?group_by=department_team` → switch `telemetry_source=LIVE_PROVIDER` (empty state) → *(Tier 2)* `GET /api/v1/analytics/export` |
 | **`DEMO-03` (Prompt Bloat)** | `GET /api/v1/analytics/breakdown?telemetry_source=HISTORICAL_DEMO_DATASET&group_by=use_case` → `GET /api/v1/recommendations?rule_code=PROMPT_CONTEXT_BLOAT` → `POST /api/v1/recommendations/what-if` |
 | **`DEMO-04` (Quality Rejection)** | `POST /api/v1/evaluations/run` (Ops `invoice_extraction`) → inspect failed `JsonSchemaCheck` heuristic proxy → `POST /api/v1/evaluations/{run_id}/ratings` (`Fail`) → *(Tier 2)* `POST /api/v1/evaluations/{run_id}/finalize` + `PATCH /api/v1/recommendations/{id}/disposition` |
-| **`DEMO-05` (Tier 2 Guardrails)** | `POST /api/v1/budgets` (`hard_cap_enabled=true`) → loop `POST /api/v1/demo/execute` → `GET /api/v1/budgets/alerts` → trigger `429 DEMO_BUDGET_CAP_EXCEEDED` → `GET /api/v1/guardrails/events` → verify uncapped scope succeeds (`201`) |
+| **`DEMO-05` (Tier 2 Guardrails)** | `POST /api/v1/budgets` (`hard_cap_enabled=true`) → sequential `POST /api/v1/demo/execute` (`count=1` or batch `count>1`) → `GET /api/v1/budgets/alerts` → trigger `429 DEMO_BUDGET_CAP_EXCEEDED` (returning persisted `ZERO_BLOCKED` `request_id`) or `FALLBACK_ROUTED` (`201`) → `GET /api/v1/guardrails/events` → verify uncapped scope succeeds (`201`) |

@@ -39,7 +39,7 @@ No analytics view, budget, recommendation, evaluation, or export may silently co
 | **AP-01** | **Modular Monolith Over Premature Distribution** | Single deployable backend service with strict internal Python module boundaries and explicit service interfaces; zero microservices, message brokers, or Kubernetes in Phase 1. | `NFR-011`, `NFR-012` |
 | **AP-02** | **Provenance Segregation by Construction** | Every analytics, budget, recommendation, evaluation, and export API and repository method requires an explicit non-null `telemetry_source` enum parameter; no `"ALL"` aggregation mode exists. | `FR-003`, `FR-004`, `NFR-003`, `TKPI-02` |
 | **AP-03** | **Privacy-First Metadata-Only Default** | Core `usage_records` schema has **zero** raw prompt/response text columns; synthetic evaluation prompts live in a separate opt-in table gated for synthetic PoC data only. | `FR-005`, `NFR-004`, `DEC-08` |
-| **AP-04** | **Deterministic Financial Accounting Integrity** | All monetary math uses Python `decimal.Decimal` quantized to 8 decimals (`ROUND_HALF_UP`) backed by PostgreSQL `NUMERIC(18, 8)`. Pricing versions are append-only/immutable; `PARTIAL_ESTIMATED`, `UNPRICED`, and `UNKNOWN_USAGE` always store `estimated_total_cost = NULL` (never silently `0.00`). | `FR-009`–`FR-011`, `NFR-007`, `TKPI-03` |
+| **AP-04** | **Deterministic Financial Accounting Integrity** | All monetary math uses Python `decimal.Decimal` quantized to 8 decimals (`ROUND_HALF_UP`) backed by PostgreSQL `NUMERIC(18, 8)`. `pricing_catalog_versions` is strictly INSERT-only append-only (zero `UPDATE`s); `PARTIAL_ESTIMATED`, `UNPRICED`, and `UNKNOWN_USAGE` always store `estimated_total_cost = NULL` (never silently `0.00`). | `FR-009`–`FR-011`, `NFR-007`, `TKPI-03` |
 | **AP-05** | **Epistemic Transparency in Every Contract** | API envelopes and UI shells carry explicit, non-optional disclosure flags distinguishing rate-card estimates from vendor invoices, unvalidated projections from realized savings, and all 4 evaluation evidence tiers. | `FR-010`, `FR-012`, `FR-017`, `FR-023`, `NFR-006` |
 | **AP-06** | **Evidence-Based, Pluggable Optimization Rules** | Core optimization engine executes two deterministic, metadata-compatible rules (`ModelTierPolicyRule`, `PromptBloatRule`) with a deterministic 3-factor confidence matrix (`N`, `C`, `D`) and an explicit plugin seam for future rules (`FR-032`). | `FR-016`, `FR-017`, `FR-018`, `NFR-009` |
 | **AP-07** | **Honest Guardrail Boundaries** | Demo Mode circuit breaker executes a clean single-node pre-request budget check with explicit estimation-variance logging, avoiding distributed lock infrastructure and clearly distinguishing PoC guardrail behavior from strict distributed production guarantees. | `FR-028`, `NFR-002`, `UC-06` |
@@ -80,56 +80,69 @@ flowchart TB
 
 ## 4. High-Level Component Architecture
 
-TokenPilot uses a **layered Modular Monolith** inside a single FastAPI application paired with a React/TypeScript SPA. Modules communicate strictly through typed Python service interfaces and shared domain DTOs, keeping persistence isolated inside repositories.
+TokenPilot uses a **layered Modular Monolith** inside a single FastAPI application paired with a React/TypeScript SPA. Modules communicate strictly through typed Python service interfaces and shared domain DTOs, keeping persistence isolated inside repositories. **Solid borders/links denote Tier 1 Mandatory MVP (`Must`); dashed borders/links denote Tier 2 Post-Gate Capabilities (`Should`, optional under schedule pressure).**
 
 ```mermaid
 flowchart LR
+    classDef tier1 fill:#eef6ff,stroke:#1d4ed8,stroke-width:2px,color:#0f172a
+    classDef tier2 fill:#fff7ed,stroke:#c2410c,stroke-width:2px,stroke-dasharray: 5 5,color:#431407
+    classDef data fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+
     subgraph Frontend["Presentation Layer (React + TypeScript SPA)"]
-        UI_DASH["FinOps Dashboard &<br/>Attribution Explorer"]
-        UI_DEMO["Demo Execution &<br/>Guardrail Console"]
-        UI_OPT["Optimization Insights &<br/>What-If Simulator"]
-        UI_EVAL["Side-by-Side 4-Tier<br/>Evaluation Workspace"]
-        UI_BUD["Budgets, Alerts &<br/>Pricing Catalog UI"]
+        subgraph UI_T1["Tier 1 Mandatory Views (Must)"]
+            UI_DASH["FinOps Dashboard &<br/>Attribution Explorer"]:::tier1
+            UI_DEMO["Demo Execution<br/>Console"]:::tier1
+            UI_OPT["Optimization Insights &<br/>What-If Simulator"]:::tier1
+            UI_EVAL["Side-by-Side 4-Tier<br/>Evaluation Workspace"]:::tier1
+            UI_PRICE["Pricing Catalog<br/>Viewer / Manager"]:::tier1
+        end
+        subgraph UI_T2["Tier 2 Optional Views (Should — Post-M1)"]
+            UI_BUD["Budgets, Soft Alerts &<br/>Demo Circuit Breaker UI"]:::tier2
+            UI_EXP["Provenance Export &<br/>Disposition / Lock Controls"]:::tier2
+        end
     end
 
     subgraph API_Layer["API & Contract Layer (/api/v1 — FastAPI + Pydantic v2)"]
-        REST["REST Routers + Strict Provenance Validator +<br/>Epistemic Disclosure Envelopes + RFC 7807 Errors"]
+        REST["REST Routers + Strict Provenance Validator +<br/>Epistemic Disclosure Envelopes + RFC 7807 Errors"]:::tier1
     end
 
-    subgraph Core_Domain["Core Domain Modules (Tier 1 Must)"]
-        EXEC["1. Demo Execution<br/>Engine"]
-        PROV["2. Provenance<br/>Guard"]
-        CAPT["3. Telemetry &<br/>Usage Capture"]
-        ATTR["4. Attribution<br/>Service"]
-        PRICE["5. Pricing & Cost<br/>Engine"]
-        DASH["6. Dashboard &<br/>Analytics Service"]
-        OPT_D["7. Optimization<br/>Detection Engine"]
-        REC["8. Recommendation<br/>& Confidence Engine"]
-        EVAL["9. Evaluation &<br/>Proxy Engine"]
+    subgraph Core_Domain["Tier 1 Mandatory Core Modules (Must)"]
+        EXEC["1. Demo Execution<br/>Engine"]:::tier1
+        PROV["2. Provenance<br/>Guard"]:::tier1
+        CAPT["3. Telemetry &<br/>Usage Capture"]:::tier1
+        ATTR["4. Attribution<br/>Service"]:::tier1
+        PRICE["5. Pricing & Cost<br/>Engine (INSERT-only)"]:::tier1
+        DASH["6. Dashboard &<br/>Analytics Service"]:::tier1
+        OPT_D["7. Optimization<br/>Detection Engine"]:::tier1
+        REC["8. Recommendation<br/>& Confidence Engine"]:::tier1
+        EVAL["9. Evaluation &<br/>Proxy Engine"]:::tier1
     end
 
-    subgraph Tier2_Mod["Guardrail Module (Tier 2 Should)"]
-        BUD["10. Budget & Demo<br/>Circuit Breaker"]
+    subgraph Tier2_Mod["Tier 2 Optional Module (Should — Post-M1)"]
+        BUD["10. Budget & Demo<br/>Circuit Breaker"]:::tier2
     end
 
-    subgraph Persistence["Data Access Layer"]
-        REPO["11. Repositories (SQLAlchemy 2.0)<br/>Provenance-Scoped Queries"]
-        PG[("PostgreSQL 16")]
+    subgraph Persistence["Data Access Layer (Tier 1 Core + Tier 2 Repo)"]
+        REPO["11. Repositories (SQLAlchemy 2.0)<br/>Provenance-Scoped Queries"]:::data
+        PG[("PostgreSQL 16")]:::data
     end
 
-    Frontend --> REST
-    REST --> EXEC & DASH & REC & EVAL & BUD & PRICE
-    EXEC -->|"Pre-request Check (Tier 2)"| BUD
+    UI_T1 --> REST
+    UI_T2 -. "Tier 2 Routes" .-> REST
+    REST --> EXEC & DASH & REC & EVAL & PRICE
+    REST -. "Tier 2 Routes" .-> BUD
+    EXEC -. "Conditional Pre-Request<br/>Check (When Tier 2 Active)" .-> BUD
     EXEC --> CAPT
     CAPT --> PROV
     CAPT --> ATTR
     CAPT --> PRICE
     CAPT --> REPO
+    CAPT -. "Post-Request Alert Hook" .-> BUD
     DASH --> PROV & REPO
     OPT_D --> PROV & REPO
     REC --> OPT_D & PRICE & REPO
-    EVAL --> EXEC & PRICE & REPO
-    BUD --> PROV & PRICE & REPO
+    EVAL --> EXEC & PRICE & PROV & REPO
+    BUD -.-> PROV & PRICE & REPO
     REPO --> PG
 ```
 
@@ -141,16 +154,16 @@ flowchart LR
 
 | # | Module | Tier | Core Responsibility |
 | :--- | :--- | :--- | :--- |
-| **1** | **Demo Request Execution Engine** | Tier 1 (`Must`) | Deterministic synthetic LLM simulation across Customer Support, Internal KM, and Business Operations with repeatable token counts, latencies, and synthetic outputs; invokes optional Tier 2 pre-request guardrail hook; cleanly separates disabled-by-default `LIVE_PROVIDER` adapter seam (`FR-031`). |
+| **1** | **Demo Request Execution Engine** | Tier 1 (`Must`) | Deterministic synthetic LLM simulation (single & sequential per-item batch) across Customer Support, Internal KM, and Business Operations with zero external API keys; conditionally invokes Tier 2 pre-request guardrail hook when enabled (`guardrail = null` when disabled) supporting `ALLOWED`, `BLOCKED` (`ZERO_BLOCKED`), and `FALLBACK_ROUTED` (attributed/priced under the executed fallback model); cleanly separates disabled-by-default `LIVE_PROVIDER` seam (`FR-031`). |
 | **2** | **Provenance Management (`ProvenanceGuard`)** | Tier 1 (`Must`) | Enforces valid `telemetry_source` enums on ingestion and mandatory single-source scoping across every query, aggregation, budget, recommendation, evaluation, and export (`TKPI-02 = 0`). |
 | **3** | **Telemetry & Usage Capture Service** | Tier 1 (`Must`) | Normalizes request outcomes (`success`, `error`, `retry`, `blocked_by_policy`), evaluates `usage_completeness` (`COMPLETE`, `PARTIAL`, `MISSING_TOKENS`), enforces metadata-only default (`DEC-08`), orchestrates attribution and costing, and persists immutable usage records. |
 | **4** | **Attribution Service** | Tier 1 (`Must`) | Validates the 5 mandatory attribution dimensions (`application`, `department_team`, `environment`, `provider_model`, `use_case`), applies canonical `unattributed` / `unknown_model` fallbacks without dropping records, and computes `BKPI-01a` (Request-Weighted) and `BKPI-01b` (Spend-Weighted). |
-| **5** | **Pricing & Cost Calculation Engine** | Tier 1 (`Must`) | Manages append-only effective-dated standard input/output model pricing (`pricing_catalog_versions`), performs exact 8-decimal `ROUND_HALF_UP` costing, assigns `ESTIMATED` / `PARTIAL_ESTIMATED` / `ZERO_BLOCKED` / `UNPRICED` / `UNKNOWN_USAGE`, and prevents historical cost mutation. |
+| **5** | **Pricing & Cost Calculation Engine** | Tier 1 (`Must`) | Manages strictly **INSERT-only, append-only** effective-dated standard input/output model pricing (`pricing_catalog_versions`, unique `(provider_model, effective_from)`, zero `UPDATE`s), performs exact 8-decimal `ROUND_HALF_UP` costing, assigns `ESTIMATED` / `PARTIAL_ESTIMATED` / `ZERO_BLOCKED` / `UNPRICED` / `UNKNOWN_USAGE`, and prevents historical cost mutation. |
 | **6** | **Dashboard & Analytics Service** | Tier 1 (`Must`) | Computes provenance-segregated spend totals (strictly `ESTIMATED`), 5-dimension breakdowns, eligible unit costs (`BKPI-02`) with Eligibility Coverage, separate `PARTIAL_ESTIMATED`/`UNPRICED`/`UNKNOWN_USAGE` disclosures, drill-down queries, and Tier 2 provenance-stamped exports (`FR-015`). |
 | **7** | **Optimization Detection Engine** | Tier 1 (`Must`) | Runs the two core metadata-compatible detection rules: `ModelTierPolicyRule` (task category + tier policy + usage concentration) and `PromptBloatRule` (input token percentiles + prompt metadata), with a clean rule interface for Tier 3 `FR-032`. |
 | **8** | **Recommendation Engine** | Tier 1 (`Must`) | Transforms detection findings into mandatory 6-element explainable recommendations (`FR-017`), computes deterministic 3-factor Signal Confidence ($N, C, D$ min-band), executes counterfactual "What-If" projections (`FR-018`), and manages Tier 2 lifecycle dispositions (`FR-019`). |
-| **9** | **Evaluation Engine** | Tier 1 (`Must`) | Runs baseline-versus-candidate side-by-side comparisons on opt-in synthetic fixtures, executes deterministic Heuristic Quality Proxy checks (`FR-021`), records structured human ratings (`FR-022`), enforces 4-tier evidence separation (`FR-023`), and persists Tier 2 immutable evaluation summaries (`FR-024`). |
-| **10** | **Budget & Guardrail Module** | Tier 2 (`Should`) | Manages provenance-bound scoped budgets (`FR-025`), evaluates multi-threshold soft alerts (`FR-026`, `BKPI-03`), executes single-node pre-request Demo Mode hard-cap/circuit-breaker checks with estimation-variance logging (`FR-028`), and provides an extension seam for Tier 3 dry-run modeling (`FR-027`). |
+| **9** | **Evaluation Engine** | Tier 1 (`Must`) | Runs provenance-scoped baseline-versus-candidate comparisons (`evaluation_runs.telemetry_source` + `execution_source` + `human_review_tier`), executes deterministic Heuristic Quality Proxy checks (`FR-021`), records structured human ratings (`FR-022`) into separate `human_approval_rate_simulated_pct` / `human_approval_rate_live_pct` columns, enforces 4-tier evidence separation (`FR-023`), and persists Tier 2 immutable evaluation summaries (`FR-024`). |
+| **10** | **Budget & Guardrail Module** | Tier 2 (`Should` — Optional Post-M1) | Manages provenance-bound scoped budgets (`FR-025`), evaluates multi-threshold soft alerts (`FR-026`, `BKPI-03`), executes single-node per-request Demo Mode hard-cap/circuit-breaker checks (`ALLOWED` / `BLOCKED` / `FALLBACK_ROUTED`) with estimation-variance logging (`FR-028`), and provides an extension seam for Tier 3 dry-run modeling (`FR-027`). |
 | **11** | **Data Access & Persistence Layer** | Tier 1 (`Must`) | Encapsulates SQLAlchemy 2.0 repositories, parameterized provenance-scoped SQL queries, exact `NUMERIC(18, 8)` mapping, transactional boundaries, and Alembic schema management. |
 
 ---
@@ -236,7 +249,7 @@ flowchart LR
 | **FR-008** | Tier 1 (`Must`) | Capture + Seed Loader | `usage_records` (`HISTORICAL_DEMO_DATASET`) | `POST /api/v1/demo/seed` (idempotent) | Seed reproducibility test |
 | **FR-009** | Tier 1 (`Must`) | Pricing & Cost Engine | `pricing_catalog_versions` | `GET/POST /api/v1/pricing/versions` | Effective-date lookup tests |
 | **FR-010** | Tier 1 (`Must`) | Pricing & Cost Engine | `usage_records` (`cost_status`, `NUMERIC(18,8)`) | `POST /api/v1/demo/execute`, `GET /api/v1/usage-records` | `TKPI-03` 8-decimal edge tests |
-| **FR-011** | Tier 1 (`Must`) | Pricing & Cost Engine | `pricing_catalog_versions` (append-only) | `POST /api/v1/pricing/versions` | Historical immutability test |
+| **FR-011** | Tier 1 (`Must`) | Pricing & Cost Engine | `pricing_catalog_versions` (INSERT-only, unique `(provider_model, effective_from)`) | `POST /api/v1/pricing/versions` | Historical immutability test |
 | **FR-012** | Tier 1 (`Must`) | Dashboard & Analytics | `usage_records` | `GET /api/v1/analytics/overview` | `DEMO-01`, `DEMO-02` |
 | **FR-013** | Tier 1 (`Must`) | Dashboard & Analytics | `usage_records` (composite indexes) | `GET /api/v1/analytics/breakdown`, `/usage-records` | Multi-filter drill-down tests |
 | **FR-014** | Tier 3 (`Could`) | Dashboard & Analytics *(extension)* | `usage_records` | `GET /api/v1/analytics/anomalies` *(deferred)* | Deferred unless buffer remains |
@@ -248,7 +261,7 @@ flowchart LR
 | **FR-020** | Tier 1 (`Must`) | Evaluation Engine, Demo Exec | `evaluation_runs`, `evaluation_sample_results`, `evaluation_prompt_fixtures` | `POST /api/v1/evaluations/run` | Side-by-side comparison tests |
 | **FR-021** | Tier 1 (`Must`) | Evaluation Engine | `evaluation_sample_results` (`proxy_checks_json`) | `POST /api/v1/evaluations/run`, `GET /api/v1/evaluations/{id}` | Deterministic proxy unit tests |
 | **FR-022** | Tier 1 (`Must`) | Evaluation Engine | `evaluation_human_ratings` | `POST /api/v1/evaluations/{id}/ratings` | Human rating persistence tests |
-| **FR-023** | Tier 1 (`Must`) | Evaluation Engine + UI | `evaluation_runs` (`execution_source`, `human_review_tier`) | All `/api/v1/evaluations/*` envelopes | 4-tier disclosure audit (`DEMO-04`) |
+| **FR-023** | Tier 1 (`Must`) | Evaluation Engine + UI | `evaluation_runs` (`telemetry_source`, `execution_source`, `human_review_tier`, separate simulated/live approval cols) | All `/api/v1/evaluations/*` envelopes | 4-tier disclosure & provenance audit (`DEMO-04`) |
 | **FR-024** | Tier 2 (`Should`) | Evaluation Engine | `evaluation_runs` (immutable summary) | `GET /api/v1/evaluations/{id}` | Evidence immutability test |
 | **FR-025** | Tier 2 (`Should`) | Budget & Guardrail Module | `budgets` | `GET/POST /api/v1/budgets` | Provenance-bound budget tests |
 | **FR-026** | Tier 2 (`Should`) | Budget & Guardrail Module | `budgets`, `budget_alerts` | `GET /api/v1/budgets/alerts` | Threshold crossing & `BKPI-03` tests |

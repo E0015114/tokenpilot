@@ -12,9 +12,9 @@
 
 1. **Metadata-Only Core Telemetry (`FR-005`, `NFR-004`, `DEC-08`)**: The core `usage_records` entity stores **zero** raw prompt or response text columns. Synthetic evaluation text exists exclusively in isolated opt-in evaluation tables restricted to synthetic PoC fixtures.
 2. **Immutable Telemetry Provenance (`FR-003`, `FR-004`, `TKPI-02`)**: Every operational, analytical, recommendation, evaluation, and budget entity carries a non-null `telemetry_source` discriminator (`DETERMINISTIC_SIMULATION`, `HISTORICAL_DEMO_DATASET`, `LIVE_PROVIDER`). Queries never aggregate across distinct provenance values.
-3. **Immutable Historical Costing & Exact Decimal Precision (`FR-009`–`FR-011`, `NFR-007`)**: All monetary amounts are stored as exact `NUMERIC(18, 8)` computed via `ROUND_HALF_UP`. Pricing catalog rows are append-only/effective-dated; `usage_records` stores an immutable snapshot of calculated costs and `pricing_version_id`.
+3. **Strictly Append-Only Pricing & Exact Decimal Precision (`FR-009`–`FR-011`, `NFR-007`)**: All monetary amounts are stored as exact `NUMERIC(18, 8)` computed via `ROUND_HALF_UP`. `pricing_catalog_versions` is strictly **INSERT-only (zero `UPDATE`s on any column)** keyed by `(provider_model, effective_from)`; `usage_records` stores an immutable snapshot of calculated costs and `pricing_version_id`.
 4. **Explicit Edge-Case States — Zero Silent Zero-Filling (`FR-010`)**: Database-level logical invariants guarantee that `PARTIAL_ESTIMATED`, `UNPRICED`, and `UNKNOWN_USAGE` always store `estimated_total_cost IS NULL` (never silently `0.00`).
-5. **Strict 4-Tier Evaluation Separation (`FR-020`–`FR-023`)**: Evaluation tables store `execution_source` (`DETERMINISTIC_SIMULATION` vs. `LIVE_PROVIDER`), automated heuristic proxy outcomes, and human review tier (`SIMULATED_OUTPUT_REVIEW` vs. `LIVE_MODEL_REVIEW`) in separate explicit fields.
+5. **Strict 4-Tier Evaluation Separation & Provenance Alignment (`FR-020`–`FR-023`)**: `evaluation_runs` stores three distinct, non-null discriminators—`telemetry_source` (workspace/analysis provenance scope), `execution_source` (how baseline/candidate outputs were generated: `DETERMINISTIC_SIMULATION` vs. `LIVE_PROVIDER`), and `human_review_tier` (`SIMULATED_OUTPUT_REVIEW` vs. `LIVE_MODEL_REVIEW`)—plus separate, mutually exclusive `human_approval_rate_simulated_pct` and `human_approval_rate_live_pct` columns.
 
 ---
 
@@ -40,7 +40,6 @@ erDiagram
         numeric input_rate_per_1m
         numeric output_rate_per_1m
         timestamptz effective_from
-        timestamptz effective_to
         jsonb extension_rates_json
         timestamptz created_at
     }
@@ -128,6 +127,7 @@ erDiagram
     EVALUATION_RUNS {
         uuid evaluation_run_id PK
         uuid recommendation_id FK
+        varchar telemetry_source
         varchar execution_source
         varchar human_review_tier
         varchar baseline_provider_model
@@ -139,7 +139,8 @@ erDiagram
         numeric candidate_estimated_cost_usd
         numeric heuristic_baseline_pass_pct
         numeric heuristic_candidate_pass_pct
-        numeric human_candidate_approval_pct
+        numeric human_approval_rate_simulated_pct
+        numeric human_approval_rate_live_pct
         varchar verdict
         boolean is_immutable
         timestamptz created_at
@@ -214,6 +215,8 @@ erDiagram
         uuid request_id FK
         varchar telemetry_source
         varchar action_taken
+        varchar requested_provider_model
+        varchar executed_provider_model
         numeric prior_recorded_spend_usd
         numeric pre_request_estimated_cost
         numeric post_request_actual_cost
@@ -237,11 +240,13 @@ erDiagram
   3. `idx_usage_prov_cost_status`: `(telemetry_source, cost_status, execution_status)` — accelerates eligible unit-cost (`BKPI-02`/`05`), `PARTIAL_ESTIMATED`/`UNPRICED`/`UNKNOWN_USAGE` disclosure counters, and budget spend sums.
   4. `idx_usage_prov_usecase_time`: `(telemetry_source, use_case, occurred_at DESC)` — accelerates `FR-016` detection rules and p90 input-token calculations.
 
-### 3.2 `pricing_catalog_versions` *(Tier 1 Must — Append-Only Rate Card)*
+### 3.2 `pricing_catalog_versions` *(Tier 1 Must — Strictly Append-Only Rate Card)*
 - **Purpose:** Versioned standard input/output per-1M-token USD pricing (`FR-009`, `FR-011`).
-- **Versioning Rules:**
-  - Every rate change inserts a **new row** with a new `pricing_version_id` and `effective_from` timestamp, closing the prior active row's `effective_to = new.effective_from` (non-overlapping validity windows enforced per `provider_model`).
-  - Existing rows' `input_rate_per_1m` and `output_rate_per_1m` are **immutable** once referenced by any `usage_records` row.
+- **True Append-Only Versioning Semantics (Zero `UPDATE`s):**
+  - `pricing_catalog_versions` is strictly **INSERT-only**—there is **no mutable `effective_to` column** and no application `UPDATE` path on any existing row.
+  - A unique constraint on `(provider_model, effective_from)` guarantees deterministic effective-date ordering with zero overlaps or mutation lock contention.
+  - **Deterministic Rate Lookup:** The active pricing version for `(provider_model, occurred_at)` is always the single latest version where `effective_from <= occurred_at` (`ORDER BY effective_from DESC LIMIT 1`), indexed by `(provider_model, effective_from DESC)`.
+  - Historical `usage_records` remain permanently anchored to their `pricing_version_id` FK and calculated snapshot columns (`FR-011`), so inserting a new effective-dated pricing version can never alter historical cost records.
   - `extension_rates_json` *(nullable JSONB)* reserves a clean non-breaking Phase 2 seam for cached input tokens, reasoning tokens, and batch discounts (`OBQ-02`, `NFR-009`) without adding Phase 1 complexity.
 
 ### 3.3 `optimization_policies` & `optimization_recommendations` *(Tier 1 Must; Status Lifecycle Tier 2 Should)*
@@ -250,13 +255,17 @@ erDiagram
 
 ### 3.4 `evaluation_prompt_fixtures`, `evaluation_runs`, `evaluation_sample_results`, `evaluation_human_ratings` *(Tier 1 Must; Immutable Summary Tier 2 Should)*
 - **`evaluation_prompt_fixtures`** carries `is_synthetic_only = TRUE` enforced by check constraint in Phase 1 (`NFR-004`, `DEC-08`) to isolate opt-in synthetic prompts from core telemetry.
-- **`evaluation_runs`** records `execution_source` (`DETERMINISTIC_SIMULATION` | `LIVE_PROVIDER`) and `human_review_tier` (`SIMULATED_OUTPUT_REVIEW` | `LIVE_MODEL_REVIEW`), structurally preventing simulated evaluations from being mislabeled as live-model semantic proof (`FR-023`).
-- **`evaluation_sample_results`** stores per-sample heuristic proxy outputs (`proxy_checks_json`) strictly separately from **`evaluation_human_ratings`** (`BKPI-06`).
+- **Explicit 3-Discriminator Provenance & Evidence Model on `evaluation_runs`:**
+  1. **`telemetry_source`** (`NOT NULL` enum: `DETERMINISTIC_SIMULATION` | `HISTORICAL_DEMO_DATASET` | `LIVE_PROVIDER`): The active FinOps workspace provenance scope to which this evaluation belongs. When linked to `recommendation_id`, `evaluation_runs.telemetry_source` MUST equal `optimization_recommendations.telemetry_source` (preventing cross-provenance leakage when querying evaluations).
+  2. **`execution_source`** (`NOT NULL` enum: `DETERMINISTIC_SIMULATION` | `LIVE_PROVIDER`): How baseline and candidate responses were actually generated during the evaluation run. *(Note: `HISTORICAL_DEMO_DATASET` is never an `execution_source` because evaluations execute prompts dynamically. When an engineer evaluates a recommendation discovered in `HISTORICAL_DEMO_DATASET` using Demo Mode, `telemetry_source = 'HISTORICAL_DEMO_DATASET'` while `execution_source = 'DETERMINISTIC_SIMULATION'`; any separate usage ledger records emitted during evaluation execution are tagged `DETERMINISTIC_SIMULATION`, never inserted into `HISTORICAL_DEMO_DATASET`. Conversely, if `execution_source = 'LIVE_PROVIDER'`, a `CHECK` constraint enforces `telemetry_source = 'LIVE_PROVIDER'` so live-model runs never mix into Demo or Historical scopes.)*
+  3. **`human_review_tier`** (`NOT NULL` enum: `SIMULATED_OUTPUT_REVIEW` | `LIVE_MODEL_REVIEW`): Enforced by `CHECK` constraint to match `execution_source` (`DETERMINISTIC_SIMULATION → SIMULATED_OUTPUT_REVIEW`; `LIVE_PROVIDER → LIVE_MODEL_REVIEW`).
+- **Separate Human Approval Metrics (`BKPI-06`):** `evaluation_runs` stores **`human_approval_rate_simulated_pct`** and **`human_approval_rate_live_pct`** as two distinct columns with a mutual-exclusion `CHECK` constraint (`SIMULATED_OUTPUT_REVIEW` requires `human_approval_rate_live_pct IS NULL`; `LIVE_MODEL_REVIEW` requires `human_approval_rate_simulated_pct IS NULL`).
+- **Provenance-Safe Querying of Child Records:** All repository queries on `evaluation_sample_results` and `evaluation_human_ratings` MUST join through `evaluation_runs` with `WHERE evaluation_runs.telemetry_source = :telemetry_source` (indexed by `(telemetry_source, created_at DESC)` on `evaluation_runs`), and `evaluation_human_ratings.human_review_tier` MUST equal its parent `evaluation_runs.human_review_tier`.
 
 ### 3.5 `budgets`, `budget_alerts`, `guardrail_events` *(Tier 2 Should)*
 - Every budget row binds strictly to one `telemetry_source` (`FR-025`) and optional subset of the 5 attribution dimensions (`NULL` = wildcard within that provenance scope).
 - **`budget_alerts`** records exact `triggered_at`, `period_start`, `period_end`, and `severity` (`WARNING` / `CRITICAL` / `BREACHED`) so `BKPI-03` (Breach Lead Time on breaching periods + Breach Avoidance Rate) is computed directly from persisted timestamps.
-- **`guardrail_events`** captures `prior_recorded_spend_usd`, `pre_request_estimated_cost`, `post_request_actual_cost`, and `estimation_variance_usd` (`FR-028`, `UC-06`) so estimation variance on the final permitted request and subsequent blocks/fallbacks are fully auditable.
+- **`guardrail_events`** captures `action_taken` (`ALLOWED` | `BLOCKED` | `FALLBACK_ROUTED`), `requested_provider_model`, `executed_provider_model` (`NULL` when `BLOCKED`; equals `fallback_provider_model` when `FALLBACK_ROUTED`), `prior_recorded_spend_usd`, `pre_request_estimated_cost`, `post_request_actual_cost` (`0.00000000` when `BLOCKED`), and `estimation_variance_usd` (`post_request_actual_cost - pre_request_estimated_cost` for `ALLOWED`; `NULL` for `BLOCKED` and `FALLBACK_ROUTED` so variance is never conflated with model-switch cost avoidance) (`FR-028`, `UC-06`).
 
 ---
 
