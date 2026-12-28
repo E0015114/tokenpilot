@@ -1,0 +1,24 @@
+# TokenPilot — Local PoC Database Service (PostgreSQL 16 per ADR-003 & NFR-011)
+# Phase 3 repository preparation only; application processes run locally in Phase 4.
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: tokenpilot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tokenpilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tokenpilot}
+      POSTGRES_DB: ${POSTGRES_DB:-tokenpilot}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - tokenpilot_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tokenpilot} -d ${POSTGRES_DB:-tokenpilot}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  tokenpilot_pgdata:
