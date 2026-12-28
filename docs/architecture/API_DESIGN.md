@@ -67,8 +67,8 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 
 | Method | Path | Purpose | BRD Mapping |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/pricing/versions` | List versioned standard input/output model rates (filterable by `provider_model`, `active_only`). | `FR-009`, `US-003` |
-| `POST` | `/api/v1/pricing/versions` | Append a new effective-dated pricing version without altering historical usage costs. | `FR-009`, `FR-011`, `US-003` |
+| `GET` | `/api/v1/pricing/versions` | List versioned standard input/output model rates (filterable by `provider_model`, `effective_at` timestamp, or `active_only` resolving greatest `effective_from <= now()`). | `FR-009`, `US-003` |
+| `POST` | `/api/v1/pricing/versions` | Append a new INSERT-only effective-dated pricing version (past, current, or future `effective_from`). Future-dated versions (`effective_from > T`) never affect earlier requests or historical costs. | `FR-009`, `FR-011`, `US-003` |
 
 ### 2.3 FinOps Dashboard & Usage Drill-Down (`Tier 1 Must`; Export `Tier 2 Should`)
 
@@ -96,11 +96,11 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 
 | Method | Path | Purpose | BRD Mapping |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/evaluations` | List evaluation runs strictly scoped to required `telemetry_source` query param (zero provenance leakage). | `FR-004`, `FR-020`, `FR-023`, `US-007` |
+| `GET` | `/api/v1/evaluations` | List evaluation runs strictly scoped to required `telemetry_source` query param (originating analysis/recommendation scope), with optional `execution_source` (`DETERMINISTIC_SIMULATION` \| `LIVE_PROVIDER`) and `recommendation_id` filters. | `FR-004`, `FR-020`, `FR-023`, `US-007` |
 | `GET` | `/api/v1/evaluations/fixtures` | List opt-in synthetic PoC prompt fixtures (`is_synthetic_only: true`) and deterministic proxy rubrics per use case. | `FR-020`, `FR-021`, `US-007`, `US-016` |
-| `POST` | `/api/v1/evaluations/run` | Execute Baseline vs. Candidate side-by-side comparison + automated Heuristic Quality Proxy checks; requires explicit `telemetry_source` (matching linked recommendation if provided) and enforces 4-tier disclosure labels. | `FR-004`, `FR-020`, `FR-021`, `FR-023`, `US-007` |
-| `GET` | `/api/v1/evaluations/{run_id}` | Retrieve side-by-side outputs, measured cost/latency deltas, heuristic proxy results, human ratings, and aligned `BKPI-05`/`BKPI-06` (requires matching `telemetry_source` query param; returns `404` on provenance mismatch). | `FR-004`, `FR-020`–`FR-024`, `US-007`, `US-008` |
-| `POST` | `/api/v1/evaluations/{run_id}/ratings` | Submit structured human rating (`Pass` / `Borderline` / `Fail`, criteria scores, notes) scoped to `telemetry_source` and tagged with parent run's `human_review_tier`. | `FR-004`, `FR-022`, `FR-023`, `US-008` |
+| `POST` | `/api/v1/evaluations/run` | Execute Baseline vs. Candidate side-by-side comparison + automated Heuristic Quality Proxy checks; requires explicit `telemetry_source` (matching linked `recommendation.telemetry_source` when `recommendation_id` is supplied) and explicit `execution_source` (`DETERMINISTIC_SIMULATION` default, or optional `LIVE_PROVIDER` when `FR-031` is enabled). Any usage records emitted during execution are written strictly under `execution_source`, never `HISTORICAL_DEMO_DATASET`. | `FR-004`, `FR-020`, `FR-021`, `FR-023`, `FR-031`, `US-007` |
+| `GET` | `/api/v1/evaluations/{run_id}` | Retrieve side-by-side outputs, measured cost/latency deltas, heuristic proxy results, human ratings (joined strictly through parent `evaluation_runs.telemetry_source`), and aligned `BKPI-05`/`BKPI-06`; requires matching `telemetry_source` query param (`404` on mismatch). | `FR-004`, `FR-020`–`FR-024`, `US-007`, `US-008` |
+| `POST` | `/api/v1/evaluations/{run_id}/ratings` | Submit structured human rating (`Pass` / `Borderline` / `Fail`, criteria scores, notes) joined & validated against parent `evaluation_runs.telemetry_source` and automatically tagged with parent `human_review_tier` (derived strictly from `execution_source`). | `FR-004`, `FR-022`, `FR-023`, `US-008` |
 | `POST` | `/api/v1/evaluations/{run_id}/finalize` | *(Tier 2 Should)* Record overall verdict and lock the evaluation evidence record (`is_immutable = true`, scoped to `telemetry_source`). | `FR-024`, `US-014` |
 
 ### 2.6 Budgets, Soft Alerts & Demo Mode Circuit Breaker (`Tier 2 Should`)
@@ -421,7 +421,7 @@ Batch calls (`count` ∈ `[2, 100]`) execute **sequentially, one item at a time*
   }
 }
 ```
-*(Notice how `telemetry_source = "HISTORICAL_DEMO_DATASET"` binds the evaluation run cleanly to its originating recommendation's provenance workspace, while `execution_source = "DETERMINISTIC_SIMULATION"` and `human_review_tier = "SIMULATED_OUTPUT_REVIEW"` explicitly disclose how the candidate outputs were generated and reviewed.)*
+*(Notice how `telemetry_source = "HISTORICAL_DEMO_DATASET"` preserves the originating recommendation's provenance scope without duplicating recommendations, while `execution_source` and `human_review_tier` independently declare how candidate outputs were generated and reviewed. If optional `FR-031` is later enabled to evaluate that same `HISTORICAL_DEMO_DATASET` recommendation against a real live model, the resulting run records `telemetry_source = "HISTORICAL_DEMO_DATASET"`, `execution_source = "LIVE_PROVIDER"`, `human_review_tier = "LIVE_MODEL_REVIEW"`, populates `human_approval_rate_live_pct` with `human_approval_rate_simulated_pct: null`, and logs any emitted usage records strictly under `usage_records.telemetry_source = "LIVE_PROVIDER"` so historical and live usage never mix.)*
 
 ---
 

@@ -97,7 +97,7 @@ API Routers (HTTP/Pydantic) → Application/Domain Services → Repositories (SQ
 ### Module 5: Pricing & Cost Calculation Engine (`Tier 1 Must`)
 - **BRD Mapping:** `FR-009`, `FR-010`, `FR-011`, `NFR-007`, `TKPI-03`, `UC-01`
 - **Responsibilities:**
-  - Manages the strictly **INSERT-only, append-only** effective-dated standard input/output model pricing catalog (`pricing_catalog_versions`, unique on `(provider_model, effective_from)`). Adding a new rate inserts a new row with zero `UPDATE`s on existing rows; active rate lookup resolves the single latest row with `effective_from <= occurred_at` (`FR-011`).
+  - Manages the strictly **INSERT-only, append-only** effective-dated standard input/output model pricing catalog (`pricing_catalog_versions`, unique on `(provider_model, effective_from)`, zero `UPDATE`s on existing rows). Future-dated pricing versions may be scheduled via `effective_from > now()`; for any request occurring at UTC timestamp $T$ (`occurred_at`), rate lookup selects the version with the **greatest `effective_from` satisfying `effective_from <= T`**, guaranteeing future-dated versions never affect earlier requests and historical costs remain permanently immutable (`FR-011`). If only future-dated versions exist at $T$, the record is marked `cost_status = UNPRICED` (`estimated_total_cost = NULL`).
   - Executes all monetary calculations strictly in Python `decimal.Decimal`, quantized to `Decimal("0.00000001")` using `ROUND_HALF_UP`:
     - `estimated_input_cost = (Decimal(input_tokens) / Decimal(1_000_000)) * input_rate_per_1m`
     - `estimated_output_cost = (Decimal(output_tokens) / Decimal(1_000_000)) * output_rate_per_1m`
@@ -172,10 +172,11 @@ API Routers (HTTP/Pydantic) → Application/Domain Services → Repositories (SQ
 ### Module 9: Evaluation Engine (`Tier 1 Must`; Immutable Record `Tier 2 Should`; Live Adapter `Tier 3 Could`)
 - **BRD Mapping:** `FR-020`, `FR-021`, `FR-022`, `FR-023`, `FR-024` *(Tier 2)*, `FR-031` *(Tier 3)*, `BKPI-05`, `BKPI-06`, `UC-04`
 - **Responsibilities:**
-  - Enforces the 3-discriminator evaluation provenance model (`DATA_ARCHITECTURE.md` Section 3.4):
-    - Sets `evaluation_runs.telemetry_source` to match the active workspace / linked `recommendation.telemetry_source` (and requires `telemetry_source = 'LIVE_PROVIDER'` whenever `execution_source = 'LIVE_PROVIDER'`).
-    - Sets `execution_source` (`DETERMINISTIC_SIMULATION` vs. optional `LIVE_PROVIDER`) and deterministically derives `human_review_tier` (`SIMULATED_OUTPUT_REVIEW` vs. `LIVE_MODEL_REVIEW`).
-    - Ensures all evaluation reads and child queries (`evaluation_sample_results`, `evaluation_human_ratings`) filter strictly through `evaluation_runs.telemetry_source = :telemetry_source` (zero provenance leakage).
+  - Enforces the orthogonal 3-discriminator evaluation provenance model (`DATA_ARCHITECTURE.md` Section 3.4):
+    - Sets `evaluation_runs.telemetry_source` to preserve the originating analysis/recommendation provenance scope (matching `optimization_recommendations.telemetry_source` when `recommendation_id` is supplied, without duplicating recommendations; or matching `execution_source` for standalone ad-hoc runs).
+    - Sets `execution_source` (`DETERMINISTIC_SIMULATION` vs. optional `LIVE_PROVIDER`) independently of `telemetry_source`—explicitly supporting evaluating a `HISTORICAL_DEMO_DATASET` recommendation with either `DETERMINISTIC_SIMULATION` or optional `LIVE_PROVIDER` (`FR-031`)—and derives `human_review_tier` strictly from `execution_source` (`SIMULATED_OUTPUT_REVIEW` vs. `LIVE_MODEL_REVIEW`).
+    - Guarantees zero usage-record mixing: any `usage_records` emitted while running an evaluation are tagged with `usage_records.telemetry_source = evaluation_runs.execution_source` (`DETERMINISTIC_SIMULATION` or `LIVE_PROVIDER`), never `HISTORICAL_DEMO_DATASET`.
+    - Enforces inherited child-record provenance: all reads and mutations on `evaluation_sample_results` and `evaluation_human_ratings` MUST join through parent `evaluation_runs` with `WHERE evaluation_runs.telemetry_source = :telemetry_source` (and optional `execution_source` filter).
   - Runs side-by-side Baseline vs. Candidate comparisons across opt-in synthetic fixtures (`evaluation_prompt_fixtures`, verifying `is_synthetic_only = TRUE` in Phase 1).
   - Executes deterministic **Heuristic Quality Proxy Checks (`FR-021`)** via pluggable `QualityProxyCheck` implementations: `JsonSchemaCheck`, `RequiredFieldsKeywordsCheck`, `LengthBoundsCheck`, `ErrorFreeCheck`, and `LatencySlaCheck`.
   - Records structured **Human Quality Ratings (`FR-022`)** (`Pass` / `Borderline` / `Fail`, criteria scores, reviewer notes) and populates the matching mutually exclusive column on `evaluation_runs` (`BKPI-06`):
@@ -222,7 +223,7 @@ API Routers (HTTP/Pydantic) → Application/Domain Services → Repositories (SQ
 - **BRD Mapping:** `NFR-001`, `NFR-003`, `NFR-004`, `NFR-007`, `NFR-011`, `NFR-012`
 - **Responsibilities:**
   - Provides focused SQLAlchemy 2.0 repositories: `UsageRepository`, `PricingRepository`, `PolicyRepository`, `RecommendationRepository`, `EvaluationRepository`, `BudgetRepository`.
-  - Guarantees every analytical/operational read method accepts a mandatory non-null `telemetry_source: TelemetrySource` parameter and applies `WHERE telemetry_source = :source`.
+  - Guarantees every analytical/operational read method accepts a mandatory non-null `telemetry_source: TelemetrySource` parameter and applies `WHERE telemetry_source = :source` on root provenance tables (`usage_records`, `optimization_recommendations`, `evaluation_runs`, `budgets`, `budget_alerts`, `guardrail_events`), and joins through `evaluation_runs` (`WHERE evaluation_runs.telemetry_source = :source`) for all child evaluation queries (`evaluation_sample_results`, `evaluation_human_ratings`).
   - Manages database session lifecycle (FastAPI dependency-injected request-scoped unit of work) and Alembic schema migrations.
   - Uses parameterized SQLAlchemy Core queries for multi-dimensional `GROUP BY`, `PERCENTILE_CONT`, and exact PostgreSQL `NUMERIC(18, 8)` `SUM()` aggregations (`NFR-001`, `NFR-007`).
 - **Dependencies:** SQLAlchemy 2.0, `psycopg` (PostgreSQL driver), Alembic.
