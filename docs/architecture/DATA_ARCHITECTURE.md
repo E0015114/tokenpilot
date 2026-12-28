@@ -219,8 +219,9 @@ erDiagram
         varchar executed_provider_model
         numeric prior_recorded_spend_usd
         numeric pre_request_estimated_cost
-        numeric post_request_actual_cost
-        numeric estimation_variance_usd
+        numeric post_request_estimated_cost
+        numeric pre_post_estimate_delta_usd
+        numeric provider_reported_cost_usd
         numeric configured_cap_usd
         timestamptz occurred_at
     }
@@ -268,7 +269,7 @@ erDiagram
 ### 3.5 `budgets`, `budget_alerts`, `guardrail_events` *(Tier 2 Should)*
 - Every budget row binds strictly to one `telemetry_source` (`FR-025`) and optional subset of the 5 attribution dimensions (`NULL` = wildcard within that provenance scope).
 - **`budget_alerts`** records exact `triggered_at`, `period_start`, `period_end`, and `severity` (`WARNING` / `CRITICAL` / `BREACHED`) so `BKPI-03` (Breach Lead Time on breaching periods + Breach Avoidance Rate) is computed directly from persisted timestamps.
-- **`guardrail_events`** captures `action_taken` (`ALLOWED` | `BLOCKED` | `FALLBACK_ROUTED`), `requested_provider_model`, `executed_provider_model` (`NULL` when `BLOCKED`; equals `fallback_provider_model` when `FALLBACK_ROUTED`), `prior_recorded_spend_usd`, `pre_request_estimated_cost`, `post_request_actual_cost` (`0.00000000` when `BLOCKED`), and `estimation_variance_usd` (`post_request_actual_cost - pre_request_estimated_cost` for `ALLOWED`; `NULL` for `BLOCKED` and `FALLBACK_ROUTED` so variance is never conflated with model-switch cost avoidance) (`FR-028`, `UC-06`).
+- **`guardrail_events`** captures `action_taken` (`ALLOWED` | `BLOCKED` | `FALLBACK_ROUTED`), `requested_provider_model`, `executed_provider_model` (`NULL` when `BLOCKED`; equals `fallback_provider_model` when `FALLBACK_ROUTED`), `prior_recorded_spend_usd`, `pre_request_estimated_cost`, `post_request_estimated_cost` (rate-card estimated cost from captured post-execution tokens; `0.00000000` when `BLOCKED`), `pre_post_estimate_delta_usd` (`post_request_estimated_cost - pre_request_estimated_cost` for `ALLOWED`; `NULL` for `BLOCKED` and `FALLBACK_ROUTED` so pre/post estimate delta is never conflated with model-switch cost avoidance), and reserved nullable `provider_reported_cost_usd` (strictly `NULL` in Demo Mode / Phase 1; reserved exclusively for genuine provider-reported actual costs in future `LIVE_PROVIDER` phases so rate-card estimates and provider-reported actuals remain permanently distinct) (`FR-028`, `UC-06`).
 
 ---
 

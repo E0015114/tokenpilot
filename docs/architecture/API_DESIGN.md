@@ -111,7 +111,7 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 | `POST` | `/api/v1/budgets` | Create scoped budget (soft alert thresholds + optional Demo Mode hard-cap policy). | `FR-025`, `FR-028`, `US-009`, `US-010` |
 | `PATCH` | `/api/v1/budgets/{budget_id}` | Update thresholds or enable/disable Demo Mode circuit breaker. | `FR-025`, `FR-028`, `US-010` |
 | `GET` | `/api/v1/budgets/alerts` | List triggered soft alerts (`WARNING`, `CRITICAL`, `BREACHED`) and computed `BKPI-03` metrics. | `FR-026`, `BKPI-03`, `US-009` |
-| `GET` | `/api/v1/guardrails/events` | List Demo Mode circuit-breaker events including `pre_request_estimated_cost`, `post_request_actual_cost`, and `estimation_variance_usd`. | `FR-028`, `TKPI-05`, `US-010` |
+| `GET` | `/api/v1/guardrails/events` | List Demo Mode circuit-breaker events including `pre_request_estimated_cost`, `post_request_estimated_cost`, `pre_post_estimate_delta_usd`, and reserved `provider_reported_cost_usd` (`null` in Demo Mode). | `FR-028`, `TKPI-05`, `US-010` |
 
 *(Tier 3 Stretch paths reserved but not implemented unless schedule buffer remains: `GET /api/v1/analytics/anomalies` [`FR-014`], `POST /api/v1/guardrails/dry-run` [`FR-027`].)*
 
@@ -181,7 +181,7 @@ All `4xx` / `5xx` errors return `application/problem+json`:
 
 #### 3.1.1 Tier 2 Guardrail Behavior — `ALLOWED` & `FALLBACK_ROUTED` (`201 Created`, `count = 1`)
 When Tier 2 guardrails are enabled and a hard-cap budget matches the scope, `data.guardrail` is populated:
-- **`ALLOWED`:** Request executes on the requested `provider_model`; `guardrail` reports `action_taken: "ALLOWED"`, `pre_request_estimated_cost`, `estimation_variance_usd` (`post_request_actual_cost - pre_request_estimated_cost`), and `guardrail_scope_notice`.
+- **`ALLOWED`:** Request executes on the requested `provider_model`; `guardrail` reports `action_taken: "ALLOWED"`, `pre_request_estimated_cost`, `post_request_estimated_cost`, `pre_post_estimate_delta_usd` (`post_request_estimated_cost - pre_request_estimated_cost`, rate-card estimate delta), `provider_reported_cost_usd: null`, and `guardrail_scope_notice`.
 - **`FALLBACK_ROUTED`:** When `hard_cap_action = "FALLBACK_MODEL"` triggers, execution runs against `fallback_provider_model`. `data.attribution.provider_model` records the **actually executed fallback model**, `data.cost` is priced using the **fallback model's** effective `pricing_version_id`, and `data.guardrail` records the reroute transparently:
 
 ```json
@@ -201,9 +201,11 @@ When Tier 2 guardrails are enabled and a hard-cap budget matches the scope, `dat
   "executed_provider_model": "lightweight-chat-v1",
   "prior_recorded_spend_usd": "0.04800000",
   "pre_request_estimated_cost": "0.01060000",
+  "post_request_estimated_cost": "0.00145000",
+  "pre_post_estimate_delta_usd": null,
+  "provider_reported_cost_usd": null,
   "configured_cap_usd": "0.05000000",
-  "estimation_variance_usd": null,
-  "guardrail_scope_notice": "Practical single-node PoC spending guardrail — not a strict distributed production financial guarantee."
+  "guardrail_scope_notice": "Practical single-node PoC spending guardrail — not a strict distributed production financial guarantee. Pre-request, post-request, and delta figures are rate-card estimates (not provider-reported actual costs or reconciled invoices)."
 }
 ```
 
@@ -232,8 +234,11 @@ When `hard_cap_action = "BLOCK"` intercepts a single request, TokenPilot **persi
     "executed_provider_model": null,
     "prior_recorded_spend_usd": "0.04800000",
     "pre_request_estimated_cost": "0.01060000",
+    "post_request_estimated_cost": "0.00000000",
+    "pre_post_estimate_delta_usd": null,
+    "provider_reported_cost_usd": null,
     "configured_cap_usd": "0.05000000",
-    "guardrail_scope_notice": "Practical single-node PoC spending guardrail — not a strict distributed production financial guarantee."
+    "guardrail_scope_notice": "Practical single-node PoC spending guardrail — not a strict distributed production financial guarantee. Pre-request, post-request, and delta figures are rate-card estimates (not provider-reported actual costs or reconciled invoices)."
   }
 }
 ```

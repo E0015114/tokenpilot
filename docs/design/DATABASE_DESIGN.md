@@ -27,13 +27,13 @@ The schema consists of **11 tables** (8 mandatory Tier 1 tables + 3 optional Tie
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `pricing_catalog_versions` | `usage_records` | `1 : 0..*` | `usage_records.pricing_version_id` | `RESTRICT` | Pricing catalog is global; `usage_records` snapshots immutable `pricing_version_id`. |
 | `optimization_policies` | `optimization_recommendations` | `1 : 0..*` | `optimization_recommendations.policy_id` | `RESTRICT` | Policy is global; recommendation carries root `telemetry_source`. |
-| `optimization_recommendations` | `evaluation_runs` | `0..1 : 0..*` | `evaluation_runs.recommendation_id` | `RESTRICT` | When non-null, `evaluation_runs.telemetry_source` MUST equal parent `optimization_recommendations.telemetry_source`. |
+| `optimization_recommendations` | `evaluation_runs` | `0..1 : 0..*` | `(recommendation_id, telemetry_source)` *(composite FK, `MATCH SIMPLE`)* | `RESTRICT` | **DB-enforced** via `uq_rec_id_provenance`; allows `recommendation_id IS NULL` (standalone) and enforces exact provenance equality when non-null. |
 | `evaluation_runs` | `evaluation_sample_results` | `1 : 1..*` | `evaluation_sample_results.evaluation_run_id` | `CASCADE` | Child omits `telemetry_source`; inherits provenance strictly via parent FK join. |
 | `evaluation_prompt_fixtures` | `evaluation_sample_results` | `1 : 0..*` | `evaluation_sample_results.fixture_id` | `RESTRICT` | Synthetic fixtures (`is_synthetic_only = TRUE`) are reusable across runs. |
-| `evaluation_sample_results` | `evaluation_human_ratings` | `1 : 0..*` | `evaluation_human_ratings.sample_result_id` | `CASCADE` | Child omits `telemetry_source`; inherits provenance via `sample_results → evaluation_runs`; `human_review_tier` MUST match parent run. |
-| `budgets` *(Tier 2)* | `budget_alerts` *(Tier 2)* | `1 : 0..*` | `budget_alerts.budget_id` | `CASCADE` | `budget_alerts.telemetry_source` MUST equal `budgets.telemetry_source`. |
-| `budgets` *(Tier 2)* | `guardrail_events` *(Tier 2)* | `1 : 0..*` | `guardrail_events.budget_id` | `RESTRICT` | `guardrail_events.telemetry_source` MUST equal `budgets.telemetry_source` (`DETERMINISTIC_SIMULATION` for Demo hard caps). |
-| `usage_records` | `guardrail_events` *(Tier 2)* | `1 : 0..1` | `guardrail_events.request_id` | `RESTRICT` | `guardrail_events.telemetry_source` MUST equal `usage_records.telemetry_source`. |
+| `evaluation_sample_results` | `evaluation_human_ratings` | `1 : 0..*` | `evaluation_human_ratings.sample_result_id` | `CASCADE` | Child omits `telemetry_source`; inherits provenance via `sample_results → evaluation_runs`; grandchild `human_review_tier` equality is **service-enforced** (§6.2). |
+| `budgets` *(Tier 2)* | `budget_alerts` *(Tier 2)* | `1 : 0..*` | `(budget_id, telemetry_source)` *(composite FK)* | `CASCADE` | **DB-enforced** via `uq_budget_id_provenance`; guarantees exact provenance equality. |
+| `budgets` *(Tier 2)* | `guardrail_events` *(Tier 2)* | `1 : 0..*` | `(budget_id, telemetry_source)` *(composite FK)* | `RESTRICT` | **DB-enforced** via `uq_budget_id_provenance`; guarantees exact provenance equality. |
+| `usage_records` | `guardrail_events` *(Tier 2)* | `1 : 0..1` | `(request_id, telemetry_source)` *(composite FK)* | `RESTRICT` | **DB-enforced** via `uq_usage_id_provenance` (added in Tier 2 migration `002`); guarantees exact provenance equality. |
 
 ---
 
@@ -176,7 +176,8 @@ The schema consists of **11 tables** (8 mandatory Tier 1 tables + 3 optional Tie
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL` | `NOW()` | UTC creation timestamp |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL` | `NOW()` | UTC last-updated timestamp |
 
-- **Check Constraints:**
+- **Unique & Check Constraints:**
+  - `uq_rec_id_provenance`: `UNIQUE (recommendation_id, telemetry_source)` — composite parent key referenced by `evaluation_runs.fk_eval_rec_provenance` to enforce cross-table provenance equality in PostgreSQL.
   - `ck_rec_incomplete_cap`: `NOT (data_completeness_pct < 90.00 AND confidence_level <> 'LOW')` — enforces the BRD `FR-017` hard rule at the database layer that $>10\%$ incomplete/unpriced/unknown-usage records MUST cap confidence at `LOW`.
 
 ---
@@ -205,7 +206,7 @@ The schema consists of **11 tables** (8 mandatory Tier 1 tables + 3 optional Tie
 | Column | PostgreSQL Type | Nullability | Default | Notes / Constraints |
 | :--- | :--- | :--- | :--- | :--- |
 | `evaluation_run_id` | `UUID` | `NOT NULL` | `gen_random_uuid()` | `PK` |
-| `recommendation_id` | `UUID` | `NULL` | `NULL` | `FK -> optimization_recommendations(recommendation_id) ON DELETE RESTRICT` |
+| `recommendation_id` | `UUID` | `NULL` | `NULL` | Nullable part of composite FK `fk_eval_rec_provenance (recommendation_id, telemetry_source) -> optimization_recommendations(recommendation_id, telemetry_source) ON DELETE RESTRICT` (`MATCH SIMPLE`) |
 | `telemetry_source` | `VARCHAR(32)` | `NOT NULL` | — | Originating analysis/recommendation scope (`DETERMINISTIC_SIMULATION` \| `HISTORICAL_DEMO_DATASET` \| `LIVE_PROVIDER`) |
 | `execution_source` | `VARCHAR(32)` | `NOT NULL` | — | How outputs were generated: `CHECK IN ('DETERMINISTIC_SIMULATION', 'LIVE_PROVIDER')` |
 | `human_review_tier` | `VARCHAR(32)` | `NOT NULL` | — | `CHECK IN ('SIMULATED_OUTPUT_REVIEW', 'LIVE_MODEL_REVIEW')` |
@@ -300,7 +301,8 @@ The schema consists of **11 tables** (8 mandatory Tier 1 tables + 3 optional Tie
 | `is_active` | `BOOLEAN` | `NOT NULL` | `TRUE` | Active toggle |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL` | `NOW()` | UTC creation timestamp |
 
-- **Check Constraints:**
+- **Unique & Check Constraints:**
+  - `uq_budget_id_provenance`: `UNIQUE (budget_id, telemetry_source)` — composite parent key referenced by `budget_alerts.fk_alert_budget_provenance` and `guardrail_events.fk_guardrail_budget_provenance` to enforce parent-child provenance equality in PostgreSQL.
   - `ck_budget_hard_cap_config`: `(hard_cap_enabled = FALSE) OR (telemetry_source = 'DETERMINISTIC_SIMULATION' AND hard_cap_action IS NOT NULL AND (hard_cap_action <> 'FALLBACK_MODEL' OR fallback_provider_model IS NOT NULL))` — guarantees Demo Mode hard caps can only activate on `DETERMINISTIC_SIMULATION` in Phase 1.
 
 ---
@@ -312,8 +314,8 @@ The schema consists of **11 tables** (8 mandatory Tier 1 tables + 3 optional Tie
 | Column | PostgreSQL Type | Nullability | Default | Notes / Constraints |
 | :--- | :--- | :--- | :--- | :--- |
 | `alert_id` | `UUID` | `NOT NULL` | `gen_random_uuid()` | `PK` |
-| `budget_id` | `UUID` | `NOT NULL` | — | `FK -> budgets(budget_id) ON DELETE CASCADE` |
-| `telemetry_source` | `VARCHAR(32)` | `NOT NULL` | — | Must match parent `budgets.telemetry_source` |
+| `budget_id` | `UUID` | `NOT NULL` | — | Composite FK `fk_alert_budget_provenance (budget_id, telemetry_source) -> budgets(budget_id, telemetry_source) ON DELETE CASCADE` |
+| `telemetry_source` | `VARCHAR(32)` | `NOT NULL` | — | DB-enforced equal to parent `budgets.telemetry_source` via `fk_alert_budget_provenance` |
 | `severity` | `VARCHAR(16)` | `NOT NULL` | — | `CHECK IN ('WARNING', 'CRITICAL', 'BREACHED')` |
 | `threshold_pct` | `NUMERIC(5, 2)` | `NOT NULL` | — | Triggered threshold (e.g., `70.00`, `90.00`, `100.00`) |
 | `recorded_spend_usd` | `NUMERIC(18, 8)` | `NOT NULL` | — | Cumulative `ESTIMATED` spend at trigger time (`CHECK >= 0`) |
@@ -334,24 +336,26 @@ The schema consists of **11 tables** (8 mandatory Tier 1 tables + 3 optional Tie
 | Column | PostgreSQL Type | Nullability | Default | Notes / Constraints |
 | :--- | :--- | :--- | :--- | :--- |
 | `event_id` | `UUID` | `NOT NULL` | `gen_random_uuid()` | `PK` |
-| `budget_id` | `UUID` | `NOT NULL` | — | `FK -> budgets(budget_id) ON DELETE RESTRICT` |
-| `request_id` | `UUID` | `NOT NULL` | — | `FK -> usage_records(request_id) ON DELETE RESTRICT`, `UNIQUE` |
-| `telemetry_source` | `VARCHAR(32)` | `NOT NULL` | — | Must equal `DETERMINISTIC_SIMULATION` in Phase 1 |
+| `budget_id` | `UUID` | `NOT NULL` | — | Composite FK `fk_guardrail_budget_provenance (budget_id, telemetry_source) -> budgets(budget_id, telemetry_source) ON DELETE RESTRICT` |
+| `request_id` | `UUID` | `NOT NULL` | — | `UNIQUE`; composite FK `fk_guardrail_usage_provenance (request_id, telemetry_source) -> usage_records(request_id, telemetry_source) ON DELETE RESTRICT` |
+| `telemetry_source` | `VARCHAR(32)` | `NOT NULL` | — | DB-enforced equal to both `budgets.telemetry_source` and `usage_records.telemetry_source`; `DETERMINISTIC_SIMULATION` for Phase 1 Demo caps |
 | `action_taken` | `VARCHAR(32)` | `NOT NULL` | — | `CHECK IN ('ALLOWED', 'BLOCKED', 'FALLBACK_ROUTED')` |
 | `requested_provider_model` | `VARCHAR(128)` | `NOT NULL` | — | Caller's originally requested model |
 | `executed_provider_model` | `VARCHAR(128)` | `NULL` | `NULL` | `NULL` if `BLOCKED`; equals `fallback_provider_model` if `FALLBACK_ROUTED` |
 | `prior_recorded_spend_usd` | `NUMERIC(18, 8)` | `NOT NULL` | — | Cumulative period `ESTIMATED` spend prior to request (`CHECK >= 0`) |
-| `pre_request_estimated_cost` | `NUMERIC(18, 8)` | `NOT NULL` | — | Pre-request upper-bound estimate (`CHECK >= 0`) |
-| `post_request_actual_cost` | `NUMERIC(18, 8)` | `NOT NULL` | — | `0.00000000` when `BLOCKED`; post-execution actual cost otherwise (`CHECK >= 0`) |
-| `estimation_variance_usd` | `NUMERIC(18, 8)` | `NULL` | `NULL` | `post_request_actual_cost - pre_request_estimated_cost` for `ALLOWED`; `NULL` for `BLOCKED` and `FALLBACK_ROUTED` |
+| `pre_request_estimated_cost` | `NUMERIC(18, 8)` | `NOT NULL` | — | Pre-request rate-card upper-bound estimate (`CHECK >= 0`) |
+| `post_request_estimated_cost` | `NUMERIC(18, 8)` | `NOT NULL` | — | Post-execution rate-card estimated cost from captured tokens (`0.00000000` when `BLOCKED`; `CHECK >= 0`) |
+| `pre_post_estimate_delta_usd` | `NUMERIC(18, 8)` | `NULL` | `NULL` | Rate-card estimate delta `post_request_estimated_cost - pre_request_estimated_cost` for `ALLOWED`; `NULL` for `BLOCKED` and `FALLBACK_ROUTED` |
+| `provider_reported_cost_usd` | `NUMERIC(18, 8)` | `NULL` | `NULL` | Reserved future-phase column for genuine provider-reported actual costs (`CHECK >= 0` when non-null); strictly `NULL` in Demo Mode / Phase 1 |
 | `configured_cap_usd` | `NUMERIC(18, 8)` | `NOT NULL` | — | Snapshot of `budgets.limit_usd` at check time (`CHECK > 0`) |
 | `occurred_at` | `TIMESTAMPTZ` | `NOT NULL` | `NOW()` | UTC event timestamp |
 
 - **Check Constraints:**
   - `ck_guardrail_action_semantics`:
-    - `(action_taken = 'ALLOWED' AND executed_provider_model = requested_provider_model AND estimation_variance_usd IS NOT NULL)`
-    - `OR (action_taken = 'BLOCKED' AND executed_provider_model IS NULL AND post_request_actual_cost = 0 AND estimation_variance_usd IS NULL)`
-    - `OR (action_taken = 'FALLBACK_ROUTED' AND executed_provider_model IS NOT NULL AND executed_provider_model <> requested_provider_model AND estimation_variance_usd IS NULL)`
+    - `(action_taken = 'ALLOWED' AND executed_provider_model = requested_provider_model AND pre_post_estimate_delta_usd IS NOT NULL)`
+    - `OR (action_taken = 'BLOCKED' AND executed_provider_model IS NULL AND post_request_estimated_cost = 0 AND pre_post_estimate_delta_usd IS NULL)`
+    - `OR (action_taken = 'FALLBACK_ROUTED' AND executed_provider_model IS NOT NULL AND executed_provider_model <> requested_provider_model AND pre_post_estimate_delta_usd IS NULL)`
+  - `ck_guardrail_provider_cost_live_only`: `provider_reported_cost_usd IS NULL OR telemetry_source = 'LIVE_PROVIDER'` — guarantees Demo Mode (`DETERMINISTIC_SIMULATION`) can never record a provider-reported actual cost, preserving a permanent structural boundary between rate-card estimates (`pre_request_estimated_cost`, `post_request_estimated_cost`, `pre_post_estimate_delta_usd`) and genuine provider-reported actuals if live-provider support is introduced later.
 
 ---
 
@@ -365,28 +369,45 @@ The schema consists of **11 tables** (8 mandatory Tier 1 tables + 3 optional Tie
 | `usage_records` | `idx_usage_prov_dims` | `(telemetry_source, application, department_team, environment, use_case, provider_model)` | 5-dimension `GROUP BY` and multi-filter breakdown (`NFR-001` < 2.0 s at 50k rows). |
 | `usage_records` | `idx_usage_prov_cost_status` | `(telemetry_source, cost_status, execution_status)` | `ESTIMATED` spend sums, `BKPI-02`/`05` eligible counts, `PARTIAL_ESTIMATED`/`UNPRICED`/`UNKNOWN_USAGE` disclosure counts. |
 | `usage_records` | `idx_usage_prov_usecase_time` | `(telemetry_source, use_case, occurred_at DESC)` | `FR-016` `ModelTierPolicyRule` & `PromptBloatRule` `PERCENTILE_CONT(0.90)` window scans. |
+| `usage_records` *(Tier 2 mig `002`)* | `uq_usage_id_provenance` | `(request_id, telemetry_source)` *(UNIQUE)* | Composite FK target for `guardrail_events.fk_guardrail_usage_provenance`; added only in Tier 2 migration `002` (zero Tier 1 overhead). |
+| `optimization_recommendations` | `uq_rec_id_provenance` | `(recommendation_id, telemetry_source)` *(UNIQUE)* | Composite FK target for `evaluation_runs.fk_eval_rec_provenance`. |
 | `optimization_recommendations` | `idx_rec_prov_status_created` | `(telemetry_source, status, created_at DESC)` | Provenance-scoped recommendation listing & rule filtering. |
 | `evaluation_prompt_fixtures` | `idx_fixture_usecase` | `(use_case, application)` | Fixture selection by domain & use case. |
 | `evaluation_runs` | `idx_eval_prov_exec_created` | `(telemetry_source, execution_source, created_at DESC)` | Provenance-scoped evaluation history & parent-join anchor for child tables. |
 | `evaluation_runs` | `idx_eval_recommendation` | `(recommendation_id)` | Recommendation-to-evaluation evidence linkage. |
 | `evaluation_sample_results` | `idx_sample_eval_run` | `(evaluation_run_id)` | Accelerates parent-joined provenance reads (`evaluation_runs` → child samples). |
 | `evaluation_human_ratings` | `idx_rating_sample` | `(sample_result_id)` | Accelerates parent-joined human rating aggregation (`BKPI-06`). |
+| `budgets` *(Tier 2)* | `uq_budget_id_provenance` | `(budget_id, telemetry_source)` *(UNIQUE)* | Shared composite FK target for `budget_alerts` and `guardrail_events`. |
 | `budgets` *(Tier 2)* | `idx_budgets_prov_active` | `(telemetry_source, is_active)` | Active budget resolution during pre-request check & post-request alerts. |
 | `budget_alerts` *(Tier 2)* | `idx_alerts_prov_triggered` | `(telemetry_source, triggered_at DESC)` | Alert feed & `BKPI-03` lead-time calculations. |
 | `guardrail_events` *(Tier 2)* | `idx_guardrail_prov_time` | `(telemetry_source, occurred_at DESC)` | Circuit-breaker event log & `TKPI-05` audit queries. |
 
 ---
 
-## 6. Provenance Enforcement & Child-Record Inheritance
+## 6. Provenance Enforcement, Composite Foreign Keys & Child-Record Inheritance
 
+### 6.1 Root Provenance & Inherited Child Provenance
 1. **Root Provenance Tables:** `usage_records`, `optimization_recommendations`, `evaluation_runs`, `budgets`, `budget_alerts`, and `guardrail_events` all declare `telemetry_source VARCHAR(32) NOT NULL` constrained to the 3 canonical enum values. No repository query may omit `WHERE telemetry_source = :telemetry_source`.
 2. **Inherited Child Provenance (`evaluation_sample_results`, `evaluation_human_ratings`):**
-   - Child tables intentionally do **not** store a duplicated `telemetry_source` column, eliminating the risk of parent-child provenance drift.
+   - Child tables intentionally do **not** store a duplicated `telemetry_source` column, eliminating parent-child provenance drift by construction.
    - `EvaluationRepository` prohibits any direct `SELECT`, `INSERT`, or `UPDATE` on child tables without joining `evaluation_runs` and filtering `WHERE evaluation_runs.telemetry_source = :telemetry_source`.
    - On `POST /api/v1/evaluations/{run_id}/ratings`, the repository verifies the target `sample_result_id` belongs to an `evaluation_runs` row matching both `run_id` and the caller's `telemetry_source`, confirms `is_immutable = FALSE`, and copies `evaluation_runs.human_review_tier` onto the inserted `evaluation_human_ratings` row.
 3. **Orthogonal Evaluation Provenance & Usage-Ledger Segregation:**
    - Evaluating a `HISTORICAL_DEMO_DATASET` recommendation records `evaluation_runs.telemetry_source = 'HISTORICAL_DEMO_DATASET'` (matching the recommendation) while `execution_source` records `'DETERMINISTIC_SIMULATION'` (or optional `'LIVE_PROVIDER'`).
    - Any `usage_records` emitted during that evaluation MUST set `usage_records.telemetry_source = evaluation_runs.execution_source`—**never** `'HISTORICAL_DEMO_DATASET'`—guaranteeing zero synthetic/live contamination of historical usage totals (`TKPI-02 = 0`).
+
+### 6.2 Cross-Table Provenance Integrity Assessment (DB Composite FKs vs. Service-Enforced)
+
+To prevent cross-provenance corruption even under direct SQL writes while avoiding unnecessary denormalization or trigger complexity, cross-table provenance relationships are enforced as follows:
+
+| Relationship | Columns Checked | Enforcement Layer | PostgreSQL / Service Mechanism | Rationale & Trade-Off |
+| :--- | :--- | :--- | :--- | :--- |
+| **`evaluation_runs` → `optimization_recommendations`** | `(recommendation_id, telemetry_source)` | **PostgreSQL DB** (`001_tier1_core`) | `uq_rec_id_provenance` + `fk_eval_rec_provenance` (`MATCH SIMPLE`, `ON DELETE RESTRICT`) | **Practical & zero extra columns.** PostgreSQL default `MATCH SIMPLE` cleanly allows `recommendation_id IS NULL` for standalone runs (governed by `ck_eval_standalone_provenance`) while raising `ForeignKeyViolation` if a non-null `recommendation_id` has a mismatched `telemetry_source`. |
+| **`budget_alerts` → `budgets`** *(Tier 2)* | `(budget_id, telemetry_source)` | **PostgreSQL DB** (`002_tier2_budgets_guardrails`) | `uq_budget_id_provenance` + `fk_alert_budget_provenance` (`ON DELETE CASCADE`) | Both columns are `NOT NULL` on small operational tables; enforces exact provenance equality at zero trigger complexity. |
+| **`guardrail_events` → `budgets`** *(Tier 2)* | `(budget_id, telemetry_source)` | **PostgreSQL DB** (`002_tier2_budgets_guardrails`) | Reuses `uq_budget_id_provenance` + `fk_guardrail_budget_provenance` (`ON DELETE RESTRICT`) | Zero additional parent index; prevents linking guardrail events to budgets in another provenance scope. |
+| **`guardrail_events` → `usage_records`** *(Tier 2)* | `(request_id, telemetry_source)` | **PostgreSQL DB** (`002_tier2_budgets_guardrails`) | `ALTER TABLE usage_records ADD CONSTRAINT uq_usage_id_provenance UNIQUE (request_id, telemetry_source)` + `fk_guardrail_usage_provenance` (`ON DELETE RESTRICT`) | **Added strictly in Tier 2 migration `002`** (zero Tier 1 index cost; cleanly dropped on `downgrade 001`). At PoC scale (25k–50k rows), the `(uuid, varchar)` B-tree adds ~2 MB and < 0.1 ms/insert (negligible vs. 25 ms `NFR-001` target) and guarantees cross-provenance request links remain impossible even when future `LIVE_PROVIDER` guardrails are added. *(If Phase 2 partitions `usage_records` by `occurred_at`, revisit unique key partitioning alongside `PK`.)* |
+| **`evaluation_human_ratings` → `evaluation_sample_results` → `evaluation_runs`** (`human_review_tier` grandchild equality) | `evaluation_human_ratings.human_review_tier = evaluation_runs.human_review_tier` | **Service / Repository + Negative Integration Tests** | `EvaluationRepository` validates parent run inside the write transaction and derives `human_review_tier` strictly from `evaluation_runs` | Enforcing grandchild equality via composite FK would require denormalizing `human_review_tier` (or `evaluation_run_id`) onto the intermediate `evaluation_sample_results` table plus extra composite unique keys across two tables — unnecessary schema complexity. Verified via explicit negative integration tests in [TEST_STRATEGY.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/design/TEST_STRATEGY.md#L74-L87). |
+| **`evaluation_runs` → emitted `usage_records`** | `usage_records.telemetry_source = evaluation_runs.execution_source` (never `HISTORICAL_DEMO_DATASET`) | **Service + Negative Integration Tests** | `usage_records` intentionally has no FK to `evaluation_runs`; `EvaluationService` routes execution capture strictly under `execution_source` | Preserves `usage_records` as a cleanly decoupled append-only telemetry ledger while guaranteeing zero historical-dataset contamination. Verified via explicit negative integration tests in [TEST_STRATEGY.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/design/TEST_STRATEGY.md#L74-L87). |
 
 ---
 
@@ -416,8 +437,8 @@ The schema consists of **11 tables** (8 mandatory Tier 1 tables + 3 optional Tie
 
 | Revision | Filename | Track / Ticket | Scope | Upgrade / Downgrade Verification |
 | :--- | :--- | :--- | :--- | :--- |
-| **`001`** | `001_tier1_core.py` | Tier 1 (`TP-003`, Days 1–2) | Creates all 8 Tier 1 tables, named `CHECK` constraints, unique constraints, FKs, and all Tier 1 indexes (`idx_pricing_lookup`, 4 `usage_records` composite indexes, recommendation & evaluation indexes). Contains **zero** Tier 2 objects. | Must pass clean `alembic upgrade head`, `alembic downgrade base`, and re-upgrade on empty PostgreSQL 16 DB. |
-| **`002`** | `002_tier2_budgets_guardrails.py` | Tier 2 (`TP-024`, Day 11 — **Post-M1 Only**) | Creates the 3 Tier 2 tables (`budgets`, `budget_alerts`, `guardrail_events`), constraints, FKs, and indexes. Depends on `down_revision = '001'`. | Must pass clean `alembic upgrade head` and `alembic downgrade 001` without altering or dropping any Tier 1 table or row. |
+| **`001`** | `001_tier1_core.py` | Tier 1 (`TP-003`, Days 1–2) | Creates all 8 Tier 1 tables, named `CHECK` constraints, unique constraints (including `uq_rec_id_provenance`), composite FK `fk_eval_rec_provenance`, and all Tier 1 indexes (`idx_pricing_lookup`, 4 `usage_records` composite indexes, recommendation & evaluation indexes). Contains **zero** Tier 2 objects. | Must pass clean `alembic upgrade head`, `alembic downgrade base`, and re-upgrade on empty PostgreSQL 16 DB. |
+| **`002`** | `002_tier2_budgets_guardrails.py` | Tier 2 (`TP-024`, Day 11 — **Post-M1 Only**) | Adds `uq_usage_id_provenance` on `usage_records` and creates the 3 Tier 2 tables (`budgets` with `uq_budget_id_provenance`, `budget_alerts`, `guardrail_events`), composite provenance FKs (`fk_alert_budget_provenance`, `fk_guardrail_budget_provenance`, `fk_guardrail_usage_provenance`), rate-card & live-only `CHECK` constraints, and indexes. Depends on `down_revision = '001'`. | Must pass clean `alembic upgrade head` and `alembic downgrade 001` (dropping the 3 Tier 2 tables and `uq_usage_id_provenance` cleanly without altering any Tier 1 rows). |
 
 - **Migration Safety Rules:**
   - Every `CHECK` constraint, `UNIQUE` constraint, and index uses explicit deterministic naming (`pk_`, `fk_`, `uq_`, `ck_`, `idx_`) via SQLAlchemy `MetaData(naming_convention=...)` so downgrades are 100% deterministic.

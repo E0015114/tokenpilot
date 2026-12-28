@@ -46,6 +46,11 @@ This strategy establishes the verification architecture, invariant test matrices
    - Insert future rate $R_2$ (`effective_from = T3 > T2`), capture request at `T2` → assert request at `T2` still selects $R_1$ (future rate ignored) and historical request at `T1` retains original `pricing_version_id` and cost.
    - Capture request for model having *only* a future rate (`effective_from > T`) → assert `cost_status = 'UNPRICED'` and `estimated_total_cost IS NULL`.
    - Attempt duplicate `(provider_model, effective_from)` → assert HTTP `409 PRICING_VERSION_DUPLICATE`.
+5. **Guardrail Rate-Card Terminology & Cost Basis Separation (`FR-028`, Tier 2):**
+   - Verify `ALLOWED` events persist exact 8-decimal `pre_request_estimated_cost`, `post_request_estimated_cost`, `pre_post_estimate_delta_usd = post_request_estimated_cost - pre_request_estimated_cost`, and `provider_reported_cost_usd IS NULL`.
+   - Verify `BLOCKED` events persist `post_request_estimated_cost = 0.00000000`, `pre_post_estimate_delta_usd IS NULL`, and `provider_reported_cost_usd IS NULL`; `FALLBACK_ROUTED` persists fallback-model `post_request_estimated_cost`, `pre_post_estimate_delta_usd IS NULL`, and `provider_reported_cost_usd IS NULL`.
+   - **Negative PostgreSQL `CHECK` Test (`ck_guardrail_provider_cost_live_only`):** Attempt raw SQL `INSERT` into `guardrail_events` with `telemetry_source = 'DETERMINISTIC_SIMULATION'` and non-null `provider_reported_cost_usd` → assert PostgreSQL raises `CheckViolation`.
+   - **Frontend Disclosure Test (Vitest):** Assert Tier 2 guardrail views label values as *Pre-Request Estimated Cost*, *Post-Request Estimated Cost*, and *Pre/Post Estimate Delta (Rate-Card Basis)* (never *"Actual Cost"*) and render `guardrail_scope_notice`.
 
 ---
 
@@ -65,6 +70,19 @@ Populate a single PostgreSQL test database simultaneously with distinct, recogni
 | Cross-source direct ID lookup (`GET /recommendations/{hist_id}?telemetry_source=DETERMINISTIC_SIMULATION`, `GET /evaluations/{hist_run_id}?telemetry_source=DETERMINISTIC_SIMULATION`, `POST /evaluations/{hist_run_id}/ratings?telemetry_source=DETERMINISTIC_SIMULATION`) | Returns HTTP `404` (verifies parent-joined child-record isolation). |
 | Evaluation run over `HISTORICAL_DEMO_DATASET` recommendation | Emits any capture rows in `usage_records` under `execution_source` (`DETERMINISTIC_SIMULATION`), **never** mutating `HISTORICAL_DEMO_DATASET` usage totals. |
 | Frontend `ProvenanceContext` unit test | Switching provenance updates TanStack Query keys immediately and displays zero stale totals from the prior source. |
+
+### 4.2 Cross-Table Provenance Integrity Tests (PostgreSQL Composite FKs & Service-Enforced Invariants)
+Per [DATABASE_DESIGN.md](file:///c:/Projects/AntiGravity/tokenpilot/docs/design/DATABASE_DESIGN.md#L399-L412), automated PostgreSQL integration tests MUST explicitly verify both DB-enforced composite foreign keys and service-enforced invariants via negative test cases:
+
+| Test Case | Target Relationship | Test Action | Mandatory Expected Outcome |
+| :--- | :--- | :--- | :--- |
+| **`PROV-FK-01`** *(Tier 1)* | `evaluation_runs → optimization_recommendations` | Attempt SQL `INSERT` of `evaluation_runs` referencing a `HISTORICAL_DEMO_DATASET` `recommendation_id` with `telemetry_source = 'DETERMINISTIC_SIMULATION'`. | PostgreSQL raises `ForeignKeyViolation` (`23503`) via `fk_eval_rec_provenance`. |
+| **`PROV-FK-02`** *(Tier 1)* | `evaluation_runs` standalone (`MATCH SIMPLE`) | Insert `evaluation_runs` with `recommendation_id = NULL`, `telemetry_source = 'DETERMINISTIC_SIMULATION'`, `execution_source = 'DETERMINISTIC_SIMULATION'`. | Insert **succeeds** (`MATCH SIMPLE` skips composite FK when `recommendation_id IS NULL`; `ck_eval_standalone_provenance` holds). |
+| **`PROV-FK-03`** *(Tier 2)* | `budget_alerts → budgets` | Attempt SQL `INSERT` of `budget_alerts` referencing a `HISTORICAL_DEMO_DATASET` `budget_id` with `telemetry_source = 'DETERMINISTIC_SIMULATION'`. | PostgreSQL raises `ForeignKeyViolation` (`23503`) via `fk_alert_budget_provenance`. |
+| **`PROV-FK-04`** *(Tier 2)* | `guardrail_events → budgets` | Attempt SQL `INSERT` of `guardrail_events` referencing a `HISTORICAL_DEMO_DATASET` `budget_id` with `telemetry_source = 'DETERMINISTIC_SIMULATION'`. | PostgreSQL raises `ForeignKeyViolation` (`23503`) via `fk_guardrail_budget_provenance`. |
+| **`PROV-FK-05`** *(Tier 2)* | `guardrail_events → usage_records` | Attempt SQL `INSERT` of `guardrail_events` (`telemetry_source = 'DETERMINISTIC_SIMULATION'`) referencing a `HISTORICAL_DEMO_DATASET` `usage_records.request_id`. | PostgreSQL raises `ForeignKeyViolation` (`23503`) via `fk_guardrail_usage_provenance`. |
+| **`PROV-SVC-01`** *(Tier 1 Negative)* | `evaluation_human_ratings` grandchild `human_review_tier` *(service-enforced)* | Call `EvaluationRepository` / `EvaluationService` attempting to persist a rating with `human_review_tier = 'LIVE_MODEL_REVIEW'` against a `SIMULATED_OUTPUT_REVIEW` parent run (or using a `sample_result_id` belonging to a different `telemetry_source`). | Service/repository rejects request (`404`/`422`) with **0** rows committed; persisted ratings always match parent `evaluation_runs.human_review_tier`. |
+| **`PROV-SVC-02`** *(Tier 1 Negative)* | `evaluation_runs` → emitted `usage_records` *(service-enforced)* | Execute `POST /api/v1/evaluations/run` with `telemetry_source = 'HISTORICAL_DEMO_DATASET'` and `execution_source = 'DETERMINISTIC_SIMULATION'`. | Assert `HISTORICAL_DEMO_DATASET` `usage_records` count and total estimated spend remain **strictly unchanged**; emitted capture rows carry `usage_records.telemetry_source = 'DETERMINISTIC_SIMULATION'` only. |
 
 ---
 
@@ -154,7 +172,7 @@ Tier 2 work (`TP-024`–`TP-030`) MUST NOT begin until **every** Tier 1 Exit Cri
 | :---: | :--- | :--- | :--- |
 | **M1-1** | **Static Quality & Types** | `ruff check`, `mypy app`, `npm run typecheck`, `npm run lint` | 0 errors |
 | **M1-2** | **Telemetry Capture Completeness (`TKPI-01`)** | `pytest tests/integration/test_capture_outcomes_and_privacy.py` | `100%` captured across all outcomes |
-| **M1-3** | **Zero Provenance Leakage (`TKPI-02`)** | `pytest tests/integration/test_tkpi02_zero_leakage.py` + Vitest `ProvenanceContext` | **`0` cross-source violations** (including parent-joined eval children & empty `LIVE_PROVIDER`) |
+| **M1-3** | **Zero Provenance Leakage (`TKPI-02`)** | `pytest tests/integration/test_tkpi02_zero_leakage.py` (`PROV-FK-01`/`02`, `PROV-SVC-01`/`02`) + Vitest `ProvenanceContext` | **`0` cross-source violations** (composite FK `fk_eval_rec_provenance`, parent-joined eval children, grandchild tier check, & empty `LIVE_PROVIDER` all verified) |
 | **M1-4** | **Exact 8-Decimal Financial Parity (`TKPI-03`)** | `pytest tests/integration/test_tkpi03_decimal_and_edge_cases.py` + `test_pricing_immutability_and_future_dates.py` | **`0.00000000` USD variance**; all 5 `cost_status` & `CHECK` invariants pass; future-dated pricing isolated |
 | **M1-5** | **Privacy & Metadata-Only Default (`NFR-004`, `NFR-010`)** | Schema audit + capture rejection test + log/secret scan + `GET /meta/capabilities` | 0 raw prompt columns/bodies; `allow_raw_usage_payloads=false`; `live_provider_enabled=false`; 0 secrets |
 | **M1-6** | **Recommendation Explainability & Confidence (`TKPI-06`)** | `pytest tests/integration/test_confidence_matrix_and_tkpi06.py` | **`100%`** 6-element completeness; 3-factor $(N, C, D)$ boundary matrix & `< 90%` cap green |
@@ -162,5 +180,5 @@ Tier 2 work (`TP-024`–`TP-030`) MUST NOT begin until **every** Tier 1 Exit Cri
 | **M1-8** | **Zero-Paid-API Tier 1 Demo Walkthrough (`NFR-005`, `NFR-008`)** | Unassisted UI walkthrough + Playwright specs `demo01`–`demo04` | `DEMO-01`, `DEMO-02` (core), `DEMO-03` (core), `DEMO-04` pass end-to-end with zero paid API keys (`guardrail: null`) |
 
 ### Optional Milestone M2 (Tier 2 Gate — Post-M1 Only) & Milestone M3 (PoC Sign-Off)
-- **M2 (Only if Tier 2 built):** `TKPI-05 = 100%` (`test_circuit_breaker_429_batch_fallback.py`: HTTP `429` persisted `ZERO_BLOCKED`, batch `200 OK` mid-batch trip, `FALLBACK_ROUTED` attribution/pricing, scope isolation), `BKPI-03` alert timing, provenance export header verification (if `TP-028` kept), evaluation immutability `409` (if `TP-029` kept), and `demo05.spec.ts` green.
+- **M2 (Only if Tier 2 built):** `TKPI-05 = 100%` (`test_circuit_breaker_429_batch_fallback.py`: HTTP `429` persisted `ZERO_BLOCKED`, batch `200 OK` mid-batch trip, `FALLBACK_ROUTED` attribution/pricing, `post_request_estimated_cost` / `pre_post_estimate_delta_usd` / `provider_reported_cost_usd IS NULL` checks, `PROV-FK-03`/`04`/`05` composite provenance FK rejection, scope isolation), `BKPI-03` alert timing, provenance export header verification (if `TP-028` kept), evaluation immutability `409` (if `TP-029` kept), and `demo05.spec.ts` green.
 - **M3 (PoC Sign-Off Readiness):** M1 green (+ M2 if built), `run_nfr001_benchmark.py` executed and documented (`TKPI-04`), clean-workstation startup script (`scripts/verify_clean_start.ps1`) passes from `.env.example`, and 15-minute stakeholder demo rehearsed.
